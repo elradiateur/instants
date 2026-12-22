@@ -18,7 +18,7 @@
   <script type="module" src="./src/main.js"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.Capacitor)
-      navigator.serviceWorker.register('./sw.js');
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
   </script>
 </body>
 </html>

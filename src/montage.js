@@ -1,5 +1,5 @@
-// Montage : réencode chaque clip au même format puis les colle bout à bout.
-// Les clips arrivent déjà triés par heure de début.
+// Montage : réencode chaque clip au même format, fabrique les transitions, puis colle le tout.
+// Les clips arrivent dans l'ordre du film (heure de prise ou ordre choisi dans l'écran Montage).
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 
 let ffmpeg = null;
@@ -29,11 +29,35 @@ async function aDuSon(f, fichier) {
   return journal.some(l => /Stream #.*Audio:/.test(l));
 }
 
+// Transitions proposées (nom dans l'appli → effet « xfade » de ffmpeg).
+export const TRANSITIONS = {
+  aucune: null, fondu: 'fade', noir: 'fadeblack', blanc: 'fadewhite', glisser: 'slideleft',
+  balayage: 'smoothleft', cercle: 'circleopen', zoom: 'zoomin',
+};
+const AU_HASARD = ['fondu', 'noir', 'glisser', 'balayage', 'cercle', 'zoom'];
+
+// Transition réellement utilisée : « hasard » tire une transition, toujours la même pour un même raccord.
+export function transitionEffective(type, graine = '') {
+  if (type !== 'hasard') return TRANSITIONS[type] !== undefined ? type : 'aucune';
+  let h = 0; for (const ch of graine) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return AU_HASARD[Math.abs(h) % AU_HASARD.length];
+}
+
+const ENCODAGE = (rapide) => ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', rapide ? '28' : '24',
+  '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'];
+const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
+
 /**
- * @param {{blob: Blob, mime: string, volume?: number, coupeDebut?: number, coupeFin?: number}[]} clips  triés par heure
+ * @param {{id?: string, blob: Blob, mime: string, dureeMs?: number, volume?: number, coupeDebut?: number, coupeFin?: number,
+ *          transition?: string}[]} clips  dans l'ordre du film
  *   volume : 0 muet … 1 normal … 1.6 fort ; coupeDebut / coupeFin en ms dans le clip
- * @param {{format: 'vertical'|'horizontal', qualite?: 'normale'|'rapide', progres?: (p:number, texte:string)=>void}} options
+ *   transition : effet vers le clip SUIVANT (aucune, fondu, noir, blanc, glisser, balayage, cercle, zoom)
+ * @param {{format?: 'vertical'|'horizontal', qualite?: 'normale'|'rapide', dureeTransition?: number,
+ *          progres?: (p:number, texte:string)=>void}} options  dureeTransition en secondes (0,7 par défaut)
  * @returns {Promise<Blob>} vidéo mp4
+ *
+ * Chaque clip est réencodé une seule fois, en trois morceaux : sa tête (fondue avec le clip d'avant),
+ * son corps et sa queue (fondue avec le clip d'après). Les raccords sont fabriqués à part, puis tout est collé.
  */
 export async function monter(clips, options = {}) {
   const progres = options.progres || (() => {});
@@ -43,55 +67,105 @@ export async function monter(clips, options = {}) {
   const [L, H] = options.format === 'horizontal'
     ? (rapide ? [960, 540] : [1280, 720])
     : (rapide ? [540, 960] : [720, 1280]);
-  const morceaux = [];
+  const Td = Math.max(0.2, Math.min(2, options.dureeTransition ?? 0.7));
+  const effet = (i) => i < clips.length - 1 ? TRANSITIONS[transitionEffective(clips[i].transition || 'aucune', `${clips[i].id}>${clips[i + 1].id}`)] : null;
+  const longueur = (c) => {
+    const d = c.coupeFin != null ? (c.coupeFin - (c.coupeDebut || 0)) : ((c.dureeMs || 0) - (c.coupeDebut || 0));
+    return Math.max(0.2, d / 1000);
+  };
+  const temp = [];
+  const faits = []; // { i, tete, corps, queue } (noms de fichiers ou null)
   for (let i = 0; i < clips.length; i++) {
     const c = clips[i];
     const entree = `in${i}.${extension(c.mime || c.blob.type)}`;
-    const sortie = `n${i}.mp4`;
     await f.writeFile(entree, new Uint8Array(await c.blob.arrayBuffer()));
-    // Réglages de montage du clip : volume (0 = muet) et coupe du début / de la fin.
     const vol = c.volume ?? 1;
     const coupeDebut = Math.max(0, (c.coupeDebut || 0) / 1000);
-    const coupeFin = c.coupeFin != null ? c.coupeFin / 1000 : null;
-    const dureeGardee = coupeFin != null ? Math.max(0.2, coupeFin - coupeDebut) : null;
+    const dureeGardee = c.coupeFin != null ? Math.max(0.2, c.coupeFin / 1000 - coupeDebut) : null;
     const son = vol > 0 && await aDuSon(f, entree);
-    const etape = (p) => progres((i + Math.max(0, Math.min(1, p))) / clips.length * 0.95,
-      `Clip ${i + 1} / ${clips.length}`);
+    // Longueur de la tête et de la queue : celle de la transition, au plus un tiers du clip.
+    const D = longueur(c);
+    const a = i > 0 && effet(i - 1) ? Math.min(Td, D / 3) : 0;
+    const b = effet(i) && c.dureeMs ? Math.min(Td, D / 3) : 0;
+    const etape = (p) => progres((i + Math.max(0, Math.min(1, p))) / clips.length * 0.88, `Clip ${i + 1} / ${clips.length}`);
     const ecoute = ({ progress }) => etape(progress);
     f.on('progress', ecoute);
+    const parts = [];
+    if (a) parts.push({ nom: `t${i}.mkv`, deb: 0, fin: a, role: 'tete' });
+    parts.push({ nom: `c${i}.mkv`, deb: a, fin: b ? D - b : null, role: 'corps' });
+    if (b) parts.push({ nom: `q${i}.mkv`, deb: D - b, fin: null, role: 'queue' });
+    const coupe = (x, n) => `trim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},setpts=PTS-STARTPTS[${n}]`;
+    const acoupe = (x, n) => `atrim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},asetpts=PTS-STARTPTS[${n}]`;
+    const k = parts.length;
     let filtre = `[0:v]scale=${L}:${H}:force_original_aspect_ratio=decrease,` +
-      `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p[v]`;
-    if (son) filtre += `;[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${vol.toFixed(2)}` +
-      (vol > 1 ? ',alimiter=limit=0.95' : '') + '[a]';
+      `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS` +
+      (k > 1 ? `,split=${k}${parts.map((_, j) => `[vs${j}]`).join('')}` : '[vs0]');
+    filtre += ';' + parts.map((x, j) => `[vs${j}]` + coupe(x, `v${j}`)).join(';');
+    const sourceSon = son ? '[0:a]' : '[1:a]';
+    filtre += `;${sourceSon}${AUDIO},volume=${son ? vol.toFixed(2) : '0'}` + (vol > 1 ? ',alimiter=limit=0.95' : '') +
+      ',asetpts=PTS-STARTPTS' + (k > 1 ? `,asplit=${k}${parts.map((_, j) => `[as${j}]`).join('')}` : '[as0]');
+    filtre += ';' + parts.map((x, j) => `[as${j}]` + acoupe(x, `a${j}`)).join(';');
     const args = ['-hide_banner', '-y'];
     if (coupeDebut > 0.05) args.push('-ss', coupeDebut.toFixed(3));
+    if (dureeGardee) args.push('-t', dureeGardee.toFixed(3));
     args.push('-i', entree);
     if (!son) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
-    args.push('-filter_complex', filtre, '-map', '[v]', '-map', son ? '[a]' : '1:a:0');
-    if (!son) args.push('-shortest');
-    if (dureeGardee) args.push('-t', dureeGardee.toFixed(3));
-    args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-crf', rapide ? '28' : '24',
-      '-profile:v', 'high', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
-      '-video_track_timescale', '15360', '-movflags', '+faststart', sortie);
+    args.push('-filter_complex', filtre);
+    parts.forEach((x, j) => args.push('-map', `[v${j}]`, '-map', `[a${j}]`, ...ENCODAGE(rapide), '-shortest', x.nom));
     journal = [];
     const code = await f.exec(args);
     f.off('progress', ecoute);
     await f.deleteFile(entree);
     if (code !== 0) {
       console.warn('Clip ignoré', i, journal.slice(-15).join('\n'));
+      for (const x of parts) try { await f.deleteFile(x.nom); } catch (_) {}
       continue; // un clip illisible ne bloque pas tout le film
     }
-    morceaux.push(sortie);
+    const fait = { i, tete: null, corps: null, queue: null };
+    for (const x of parts) {
+      temp.push(x.nom);
+      const d = await duree(f, x.nom);
+      if (d > 0.05) fait[x.role] = { nom: x.nom, d };
+    }
+    if (fait.tete || fait.corps || fait.queue) faits.push(fait);
   }
-  if (!morceaux.length) throw new Error('Aucun clip n’a pu être monté.');
+  if (!faits.length) throw new Error('Aucun clip n’a pu être monté.');
+
+  // Raccords : la queue d'un clip se fond dans la tête du suivant.
+  const morceaux = [];
+  for (let j = 0; j < faits.length; j++) {
+    const x = faits[j], y = faits[j + 1];
+    if (x.tete && !(j > 0 && faits[j - 1].fondu)) morceaux.push(x.tete.nom);
+    if (x.corps) morceaux.push(x.corps.nom);
+    const e = y && y.i === x.i + 1 && x.queue && y.tete ? effet(x.i) : null;
+    if (!e) { if (x.queue) morceaux.push(x.queue.nom); continue; }
+    progres(0.88 + (j + 1) / faits.length * 0.08, `Transitions ${j + 1} / ${faits.length - 1}`);
+    const T = Math.min(x.queue.d, y.tete.d) - 0.04;
+    const decalage = Math.max(0, x.queue.d - T);
+    const nom = `r${j}.mkv`;
+    journal = [];
+    const code = T < 0.15 ? 1 : await f.exec(['-hide_banner', '-y', '-i', x.queue.nom, '-i', y.tete.nom, '-filter_complex',
+      `[0:v]settb=AVTB,fps=30[x0];[1:v]settb=AVTB,fps=30[x1];[x0][x1]xfade=transition=${e}:duration=${T.toFixed(3)}:offset=${decalage.toFixed(3)}[v];` +
+      `[0:a][1:a]acrossfade=d=${T.toFixed(3)}:c1=tri:c2=tri[a]`,
+      '-map', '[v]', '-map', '[a]', ...ENCODAGE(rapide), nom]);
+    if (code !== 0) {
+      console.warn('Transition ratée, simple collage', journal.slice(-8).join('\n'));
+      morceaux.push(x.queue.nom);
+      continue;
+    }
+    temp.push(nom);
+    morceaux.push(nom);
+    x.fondu = true; // la tête du clip suivant est déjà dans le raccord
+  }
+
   progres(0.96, 'Assemblage…');
   await f.writeFile('liste.txt', new TextEncoder().encode(morceaux.map(m => `file '${m}'`).join('\n')));
   journal = [];
   const code = await f.exec(['-hide_banner', '-y', '-f', 'concat', '-safe', '0', '-i', 'liste.txt',
-    '-c', 'copy', '-movflags', '+faststart', 'film.mp4']);
-  if (code !== 0) throw new Error('Assemblage impossible : ' + journal.slice(-5).join(' '));
-  for (const m of morceaux) await f.deleteFile(m);
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', 'film.mp4']);
+  for (const m of temp) try { await f.deleteFile(m); } catch (_) {}
   await f.deleteFile('liste.txt');
+  if (code !== 0) throw new Error('Assemblage impossible : ' + journal.slice(-5).join(' '));
   let sortie = 'film.mp4';
   if (options.musique?.blob) {
     progres(0.97, 'Ajout de la musique…');
