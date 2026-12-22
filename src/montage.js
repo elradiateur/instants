@@ -92,18 +92,21 @@ export async function monter(clips, options = {}) {
     f.on('progress', ecoute);
     const parts = [];
     if (a) parts.push({ nom: `t${i}.mkv`, deb: 0, fin: a, role: 'tete' });
-    parts.push({ nom: `c${i}.mkv`, deb: a, fin: b ? D - b : null, role: 'corps' });
-    if (b) parts.push({ nom: `q${i}.mkv`, deb: D - b, fin: null, role: 'queue' });
+    // fin bornée à la durée connue : sinon « -shortest » laisse filer ~1 s de trop (silence ajouté aux clips muets)
+    const finClip = c.dureeMs ? D : null;
+    parts.push({ nom: `c${i}.mkv`, deb: a, fin: b ? D - b : finClip, role: 'corps' });
+    if (b) parts.push({ nom: `q${i}.mkv`, deb: D - b, fin: finClip, role: 'queue' });
     const coupe = (x, n) => `trim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},setpts=PTS-STARTPTS[${n}]`;
     const acoupe = (x, n) => `atrim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},asetpts=PTS-STARTPTS[${n}]`;
     const k = parts.length;
     let filtre = `[0:v]scale=${L}:${H}:force_original_aspect_ratio=decrease,` +
       `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS` +
+      (finClip ? ',tpad=stop_mode=clone:stop_duration=1' : '') + // dernière image tenue si la vidéo finit un peu avant sa durée
       (k > 1 ? `,split=${k}${parts.map((_, j) => `[vs${j}]`).join('')}` : '[vs0]');
     filtre += ';' + parts.map((x, j) => `[vs${j}]` + coupe(x, `v${j}`)).join(';');
     const sourceSon = son ? '[0:a]' : '[1:a]';
     filtre += `;${sourceSon}${AUDIO},volume=${son ? vol.toFixed(2) : '0'}` + (vol > 1 ? ',alimiter=limit=0.95' : '') +
-      ',asetpts=PTS-STARTPTS' + (k > 1 ? `,asplit=${k}${parts.map((_, j) => `[as${j}]`).join('')}` : '[as0]');
+      ',asetpts=PTS-STARTPTS' + (finClip ? ',apad' : '') + (k > 1 ? `,asplit=${k}${parts.map((_, j) => `[as${j}]`).join('')}` : '[as0]');
     filtre += ';' + parts.map((x, j) => `[as${j}]` + acoupe(x, `a${j}`)).join(';');
     const args = ['-hide_banner', '-y'];
     if (coupeDebut > 0.05) args.push('-ss', coupeDebut.toFixed(3));

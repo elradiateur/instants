@@ -5,6 +5,8 @@ import * as nuage from './nuage.js';
 import { Camera, dureeFichier } from './camera.js';
 import { partager, garderDansDocuments, natif as estNatif } from './fichiers.js';
 import { I } from './icones.js';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+const MiseAJour = registerPlugin('MiseAJour');
 
 const app = document.getElementById('app');
 const COULEURS = ['#f4b6a6', '#a9c8f0', '#f5d48f', '#b5dfc4', '#cdb9f0', '#f3b8d3', '#9fe0d6', '#f7c59a'];
@@ -132,6 +134,7 @@ async function router() {
   if ((m = r.match(/^\/p\/([\w-]+)\/camera$/))) return ecranCamera(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)\/film$/))) return ecranLecture(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)\/montage$/))) return ecranMontage(m[1]);
+  if ((m = r.match(/^\/p\/([\w-]+)\/video\/([\w-]+)$/))) return ecranMontage(m[1], m[2]);
   if ((m = r.match(/^\/p\/([\w-]+)$/))) return ecranProjet(m[1]);
   if (r === '/reglages') return ecranReglages();
   return ecranAccueil();
@@ -250,6 +253,7 @@ async function ecranProjet(id) {
       return `<button class="tuile ${c.horsFilm ? 'hors' : ''}" data-id="${c.id}" aria-label="Clip de ${esc(c.auteur)} à ${heureTxt(c.debut)}">
         <span class="image" ${fondImage(c.miniature)}>${c.miniature ? '' : I.film}</span>
         ${avatar(c.auteur, 'mini')}${etat}
+        ${c.retire ? '' : `<span class="tuile-retouche" data-retouche="${c.id}" role="button" aria-label="Retoucher cette vidéo">${I.ciseaux}</span>`}
         ${c.horsFilm ? `<span class="hors-film">${I.oeilBarre}</span>` : ''}
         <span class="bas-tuile"><span>${heureTxt(c.debut)}${c.heureApprox ? '≈' : ''}</span><span>${dureeCourte(c.dureeMs)}</span></span>
       </button>`;
@@ -296,7 +300,10 @@ async function ecranProjet(id) {
       try { if (navigator.share) await navigator.share({ text: texte }); else { await navigator.clipboard.writeText(p.code); toast('Code copié'); } }
       catch (_) {}
     });
-    $$('.tuile').forEach(el => el.onclick = () => ficheClip(p, tous.find(c => c.id === el.dataset.id), monUid));
+    $$('.tuile').forEach(el => el.onclick = (e) => {
+      if (e.target.closest('.tuile-retouche')) return aller(`/p/${id}/video/${el.dataset.id}`);
+      ficheClip(p, tous.find(c => c.id === el.dataset.id), monUid);
+    });
   };
 
   const synchro = async () => {
@@ -325,10 +332,12 @@ function ficheClip(p, c, monUid) {
       <span>${esc(jourLong(c.debut))} à ${heureSec(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''} · ${dureeTxt(c.dureeMs)}</span></div></div>
     ${c.retire ? `<p class="aide">Ce clip a été retiré du projet par quelqu'un d'autre. Ta vidéo d'origine est gardée sur ce téléphone.</p>
       <button class="bouton large" data-a="remettre">${I.remettre} Le remettre dans le projet</button>`
-    : `<button class="bouton large secondaire" data-a="film">${c.horsFilm ? `${I.oeil} Remettre dans le film` : `${I.oeilBarre} Ne pas mettre dans le film`}</button>`}
+    : `<a class="bouton large" href="#/p/${p.id}/video/${c.id}" data-a="retoucher">${I.ciseaux} Retoucher cette vidéo</a>
+      <button class="bouton large secondaire" data-a="film">${c.horsFilm ? `${I.oeil} Remettre dans le film` : `${I.oeilBarre} Ne pas mettre dans le film`}</button>`}
     ${suppr ? `<button class="bouton large danger-doux" data-a="suppr">${I.poubelle} Supprimer${p.distant && !c.retire ? ' pour tout le monde' : ''}</button>` : ''}
     ${!suppr ? `<p class="aide petit">${I.verrou} Seul·e ${esc(c.auteur)} peut supprimer ce clip, sauf si le créateur du projet active le « montage libre ».</p>` : ''}
     ${!moi && suppr && p.distant && !c.retire ? `<p class="aide petit">Montage libre : ${esc(c.auteur)} gardera sa vidéo d'origine sur son téléphone.</p>` : ''}`, async (f, fermer) => {
+    $('[data-a=retoucher]', f) && ($('[data-a=retoucher]', f).onclick = () => fermer());
     $('[data-a=film]', f) && ($('[data-a=film]', f).onclick = async () => {
       c.horsFilm = !c.horsFilm; await local.clips.ecrire(c); fermer(); rafraichir?.();
       toast(c.horsFilm ? 'Ce clip ne sera pas dans le film (sur ce téléphone)' : 'Clip remis dans le film');
@@ -564,31 +573,31 @@ function blocMusique(musique, mixage) {
 }
 
 // Branche les contrôles de musique d'un conteneur ; surChangement(musique, mixage) à chaque modif.
-function brancherMusique(el, p, etat, surChangement) {
+function brancherMusique(el, p, etat, surChangement, cle = p.id) {
   const maj = () => surChangement?.(etat.musique, etat.mixage);
   const redessiner = () => {
     el.querySelector('.bloc-musique').innerHTML = blocMusique(etat.musique, etat.mixage);
-    brancherMusique(el, p, etat, surChangement);
+    brancherMusique(el, p, etat, surChangement, cle);
   };
   $('.m-fichier', el).onchange = async (e) => {
     const fi = e.target.files[0]; if (!fi) return;
     etat.musique = { blob: fi, nom: fi.name };
-    await local.reglages.ecrire('musique:' + p.id, etat.musique);
+    await local.reglages.ecrire('musique:' + cle, etat.musique);
     redessiner(); maj();
   };
   $('.m-retirer', el) && ($('.m-retirer', el).onclick = async () => {
-    etat.musique = null; await local.reglages.ecrire('musique:' + p.id, null); redessiner(); maj();
+    etat.musique = null; await local.reglages.ecrire('musique:' + cle, null); redessiner(); maj();
   });
   const seg = $('.bloc-musique .segments', el);
   seg && seg.addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     $$('button', seg).forEach(x => x.classList.toggle('actif', x === b));
-    etat.mixage.mode = b.dataset.v; await local.reglages.ecrire('mixage:' + p.id, etat.mixage); maj();
+    etat.mixage.mode = b.dataset.v; await local.reglages.ecrire('mixage:' + cle, etat.mixage); maj();
   });
   const vol = $('.m-volume', el);
   vol && (vol.oninput = async () => {
     etat.mixage.volume = vol.value / 100; $('.m-volume-val', el).textContent = `${vol.value} %`;
-    await local.reglages.ecrire('mixage:' + p.id, etat.mixage); maj();
+    await local.reglages.ecrire('mixage:' + cle, etat.mixage); maj();
   });
 }
 
@@ -743,26 +752,28 @@ async function ondeMusique(blob) {
 }
 
 // ---------- éditeur de montage : aperçu en haut, frise des clips et de la musique, réglages en bas ----------
-async function ecranMontage(id) {
+// seul = id d'un clip : on retouche cette vidéo toute seule (coupes et son partagés avec le film, musique à part).
+async function ecranMontage(id, seul = null) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
   const r = await reglagesMontage(id);
-  let clips = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire), r.ordre);
+  let clips = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire && (!seul || c.id === seul)), r.ordre);
   if (!clips.length) return aller('/p/' + id, true);
   const trans = r.trans;
-  const etat = { musique: await local.reglages.lire('musique:' + id, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + id, {})) } };
+  const cleM = seul ? `${id}:${seul}` : id;
+  const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const E = { t: 0, lecture: false, sel: null, pps: 40, chrono: null, urls: new Map(), images: new Map(), onde: null };
-  const film = () => clips.filter(c => !c.horsFilm);
+  const film = () => seul ? clips : clips.filter(c => !c.horsFilm);
   const garderTrans = () => local.reglages.ecrire('transitions:' + id, trans);
   const garderOrdre = () => local.reglages.ecrire('ordre:' + id, clips.map(c => c.id));
-  const garderMixage = () => local.reglages.ecrire('mixage:' + id, etat.mixage);
+  const garderMixage = () => local.reglages.ecrire('mixage:' + cleM, etat.mixage);
   const cd = (c) => (c.coupeDebut || 0) / 1000;
 
   document.body.classList.add('editeur');
   app.innerHTML = `<div class="ed">
     <header class="barre ed-barre"><a class="icone" href="#/p/${id}" aria-label="Retour">${I.retour}</a>
-      <div class="titre">Montage<small id="ed-resume"></small></div>
-      <button class="bouton petit" id="creer">${I.film} Film</button></header>
+      <div class="titre">${seul ? `Vidéo de ${esc(clips[0].auteur)}` : 'Montage'}<small id="ed-resume"></small></div>
+      <button class="bouton petit" id="creer">${seul ? `${I.partager} Exporter` : `${I.film} Film`}</button></header>
     <div class="ed-apercu" id="ed-apercu">
       <video class="ed-v" id="va" playsinline preload="auto"></video><video class="ed-v" id="vb" playsinline preload="auto"></video>
       <div class="ed-voile" id="ed-voile"></div>
@@ -1023,6 +1034,15 @@ async function ecranMontage(id) {
   const fermerSel = () => choisir(null);
 
   const panneauGeneral = () => {
+    if (seul) {
+      $('#panneau').innerHTML = `<div class="ed-outils">
+          <button data-o="couper">${I.ciseaux}<b>Couper & son</b><small>${dixiemes(dureeEff(clips[0]))}</small></button>
+          <button data-o="musique">${I.musique}<b>Musique</b><small>${etat.musique ? esc(etat.musique.nom) : 'Aucune'}</small></button>
+        </div>
+        <p class="aide petit">Les coupes et le son de cette vidéo sont aussi ceux du film. La musique ajoutée ici ne sert qu'à cette vidéo.</p>`;
+      $$('[data-o]', $('#panneau')).forEach(b => b.onclick = () => b.dataset.o === 'couper' ? choisir({ type: 'clip', id: seul }) : choisir({ type: 'musique' }));
+      return;
+    }
     const hors = clips.filter(c => c.horsFilm).length;
     $('#panneau').innerHTML = `<div class="ed-outils">
         <button data-o="transitions">${I.transition}<b>Transitions</b><small>${NOMS_TRANSITIONS[trans.type]}${trans.type !== 'aucune' ? ` · ${String(trans.duree).replace('.', ',')} s` : ''}</small></button>
@@ -1049,7 +1069,7 @@ async function ecranMontage(id) {
       <div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>
       <div class="etiquette">Son de la vidéo</div>
       <div class="segments" id="pc-vol">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
-      <div class="ed-actions">
+      <div class="ed-actions" ${seul ? 'hidden' : ''}>
         <button id="pc-avant" ${!m || m.i === 0 ? 'disabled' : ''}>${I.retour}Avant</button>
         <button id="pc-apres" ${!m || m.i === M.length - 1 ? 'disabled' : ''}><span class="tourne">${I.retour}</span>Après</button>
         ${m && m.i < M.length - 1 ? `<button id="pc-trans">${I.transition}${NOMS_TRANSITIONS[m.type]}</button>` : ''}
@@ -1158,7 +1178,7 @@ async function ecranMontage(id) {
         audio._blob = musique?.blob;
         if (!musique) etat.mixage.passages = null;
         await chargerMusique(); await garderMixage(); dessinerFrise(); dessinerPanneau();
-      });
+      }, cleM);
       $$('.ed-liste-passages [data-k]', $('#panneau')).forEach(b => b.onclick = () => {
         const y = ps.find(z => z.k === Number(b.dataset.k)); choisir({ type: 'passage', k: y.k }); allerA(y.debut + 0.02);
       });
@@ -1212,7 +1232,7 @@ async function ecranMontage(id) {
 
   function dessinerPanneau() {
     const s = E.sel;
-    if (s?.type === 'clip') { const c = clips.find(x => x.id === s.id); if (c && !c.horsFilm) return panneauClip(c); }
+    if (s?.type === 'clip') { const c = clips.find(x => x.id === s.id); if (c && (seul || !c.horsFilm)) return panneauClip(c); }
     if (s?.type === 'musique' || s?.type === 'passage') return panneauMusique();
     E.sel = null; panneauGeneral();
   }
@@ -1281,7 +1301,8 @@ async function ecranMontage(id) {
     });
   });
 
-  $('#creer').onclick = () => { pause(); creerFilm(p); };
+  $('#creer').onclick = () => { pause(); creerFilm(p, seul); };
+  if (seul) E.sel = { type: 'clip', id: seul }; // on arrive directement sur les coupes
   E.pps = Math.max(24, Math.min(90, frise.clientWidth * 3.5 / Math.max(1, chronologie(film(), trans).total)));
   audio._blob = etat.musique?.blob;
   await chargerMusique();
@@ -1290,29 +1311,37 @@ async function ecranMontage(id) {
   montrer(0);
 }
 
-async function creerFilm(p) {
-  const tous = (await local.clips.duProjet(p.id)).filter(c => !c.retire);
+async function creerFilm(p, seul = null) {
+  const tous = (await local.clips.duProjet(p.id)).filter(c => !c.retire && (!seul || c.id === seul));
   const rm = await reglagesMontage(p.id);
   const trans = rm.trans;
-  const dansFilm = ordonner(tous.filter(c => !c.horsFilm), rm.ordre);
+  const dansFilm = seul ? tous : ordonner(tous.filter(c => !c.horsFilm), rm.ordre);
   if (!dansFilm.length) return toast('Aucun clip dans le film.');
-  const etat = { musique: await local.reglages.lire('musique:' + p.id, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + p.id, {})) } };
+  const cleM = seul ? `${p.id}:${seul}` : p.id;
+  const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null).length;
-  const choix = await new Promise((ok) => {
-    boite(`<h2>Créer le film</h2>
-      <p class="aide" id="resume-film">${pluriel(dansFilm.length, 'clip')}, ${ordrePerso(dansFilm) ? "dans l'ordre choisi" : "dans l'ordre où ils ont été pris"} · <span class="duree-film">${dureeTxt(dureeFilm(dansFilm, trans))}</span>${tous.length > dansFilm.length ? ` · ${tous.length - dansFilm.length} mis de côté` : ''}${reglages ? ` · ${pluriel(reglages, 'clip')} retouché${reglages > 1 ? 's' : ''}` : ''}</p>
-      <a class="lien-montage" href="#/p/${p.id}/montage">${I.ciseaux}<span><b>Montage avancé</b><small>frise, coupes à l'image près, son, musique en passages</small></span>${I.retour}</a>
-      <div class="etiquette">Transitions</div>
-      <div class="segments" data-nom="transition">${[...new Set(['aucune', 'fondu', 'noir', 'hasard', trans.type])].map(k =>
-        `<button data-v="${k}" class="${k === trans.type ? 'actif' : ''}">${k === 'noir' ? 'Noir' : NOMS_TRANSITIONS[k]}</button>`).join('')}</div>
-      <div class="etiquette">Format</div>
+  const formatQualite = `<div class="etiquette">Format</div>
       <div class="segments" data-nom="format">
         <button data-v="vertical" class="actif"><span class="forme v"></span>Vertical<small>téléphone, stories</small></button>
         <button data-v="horizontal"><span class="forme h"></span>Horizontal<small>télé, ordinateur</small></button></div>
       <div class="etiquette">Qualité</div>
       <div class="segments" data-nom="qualite">
         <button data-v="normale" class="actif">HD<small>plus beau</small></button>
-        <button data-v="rapide">Rapide<small>plus léger</small></button></div>
+        <button data-v="rapide">Rapide<small>plus léger</small></button></div>`;
+  const choix = await new Promise((ok) => {
+    boite(seul ? `<h2>Exporter la vidéo</h2>
+      <p class="aide">Vidéo de ${esc(dansFilm[0].auteur)} · ${dureeTxt(dureeEff(dansFilm[0]))}${reglages ? ' · retouchée' : ''}</p>
+      ${formatQualite}
+      <div class="etiquette">Musique</div>
+      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
+      <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button><button class="bouton" data-a="oui">${I.partager} Exporter</button></div>`
+    : `<h2>Créer le film</h2>
+      <p class="aide" id="resume-film">${pluriel(dansFilm.length, 'clip')}, ${ordrePerso(dansFilm) ? "dans l'ordre choisi" : "dans l'ordre où ils ont été pris"} · <span class="duree-film">${dureeTxt(dureeFilm(dansFilm, trans))}</span>${tous.length > dansFilm.length ? ` · ${tous.length - dansFilm.length} mis de côté` : ''}${reglages ? ` · ${pluriel(reglages, 'clip')} retouché${reglages > 1 ? 's' : ''}` : ''}</p>
+      <a class="lien-montage" href="#/p/${p.id}/montage">${I.ciseaux}<span><b>Montage avancé</b><small>frise, coupes à l'image près, son, musique en passages</small></span>${I.retour}</a>
+      <div class="etiquette">Transitions</div>
+      <div class="segments" data-nom="transition">${[...new Set(['aucune', 'fondu', 'noir', 'hasard', trans.type])].map(k =>
+        `<button data-v="${k}" class="${k === trans.type ? 'actif' : ''}">${k === 'noir' ? 'Noir' : NOMS_TRANSITIONS[k]}</button>`).join('')}</div>
+      ${formatQualite}
       <div class="etiquette">Musique</div>
       <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
       <p class="aide petit">Spotify, Deezer et Apple Music ne laissent pas utiliser leurs morceaux dans une vidéo : prends un fichier audio téléchargé (par exemple de la musique libre de droits).</p>
@@ -1321,15 +1350,15 @@ async function creerFilm(p) {
         const b = e.target.closest('button'); if (!b) return;
         $$('button', s).forEach(x => x.classList.toggle('actif', x === b));
       }));
-      brancherMusique(f, p, etat);
-      $('.segments[data-nom=transition]', f).addEventListener('click', async (e) => {
+      brancherMusique(f, p, etat, null, cleM);
+      $('.segments[data-nom=transition]', f)?.addEventListener('click', async (e) => {
         const b = e.target.closest('button'); if (!b) return;
         $$('.segments[data-nom=transition] button', f).forEach(x => x.classList.toggle('actif', x === b));
         trans.type = b.dataset.v; await local.reglages.ecrire('transitions:' + p.id, trans);
         $('.duree-film', f).textContent = dureeTxt(dureeFilm(dansFilm, trans));
       });
       const val = (nom) => $(`.segments[data-nom=${nom}] .actif`, f).dataset.v;
-      $('.lien-montage', f).onclick = () => { fe(); ok(null); };
+      $('.lien-montage', f) && ($('.lien-montage', f).onclick = () => { fe(); ok(null); });
       $('[data-a=non]', f).onclick = () => { fe(); ok(null); };
       $('[data-a=oui]', f).onclick = () => { fe(); ok({ format: val('format'), qualite: val('qualite') }); };
     });
@@ -1341,13 +1370,19 @@ async function creerFilm(p) {
     <p class="aide petit">Garde l'appli ouverte, ça peut prendre quelques minutes.</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
   const progres = (x, t) => { barre.style.width = `${Math.round(x * 100)}%`; texte.textContent = `${t} — ${Math.round(x * 100)} %`; };
   try {
-    const liste = avecTransitions(ordonner((await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t))).filter(c => !c.horsFilm), rm.ordre), trans);
+    let liste;
+    if (seul) {
+      const c = dansFilm[0];
+      if (!c.blob) { progres(0.02, 'Récupération de la vidéo'); await nuage.telecharger(c); }
+      liste = [{ ...c, transition: 'aucune' }];
+    } else liste = avecTransitions(ordonner((await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t))).filter(c => !c.horsFilm), rm.ordre), trans);
     const { monter } = await import('./montage.js');
     const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, dureeTransition: trans.duree, passages: etat.musique ? passagesEffectifs(etat.mixage, chronologie(liste, trans).total) : null, progres: (x, t) => progres(0.1 + x * 0.9, t) });
     fermerProgres();
-    const nom = `${p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film'}.mp4`;
+    const base = p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film';
+    const nom = seul ? `${base} - ${dansFilm[0].auteur.replace(/[^\p{L}\p{N} _-]/gu, '')} ${heureTxt(dansFilm[0].debut).replace(':', 'h')}.mp4` : `${base}.mp4`;
     garderDansDocuments(film, nom);
-    boite(`<h2>Le film est prêt</h2><div class="apercu-cadre"><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video></div>
+    boite(`<h2>${seul ? 'La vidéo est prête' : 'Le film est prêt'}</h2><div class="apercu-cadre"><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video></div>
       <p class="aide">${esc(nom)} · ${tailleTxt(film.size)}</p>
       <button class="bouton large" data-a="partager">${I.partager} Enregistrer / envoyer</button>`, (f) => {
       $('[data-a=partager]', f).onclick = () => partager([{ blob: film, nom }], p.nom).catch(e => toast(e.message));
@@ -1428,8 +1463,31 @@ async function derniereVersion() {
   if (!r.ok) throw new Error('Version en ligne introuvable');
   return (await r.json()).version;
 }
+let majApresAutorisation = false;
 async function mettreAJour() {
-  if (natif) { location.href = APK; return; } // ouvre le navigateur, qui télécharge le nouvel APK
+  if (natif) {
+    // APK 1.5 et plus : téléchargé dans l'appli, puis l'installeur d'Android s'ouvre (un seul « Installer » à toucher).
+    if (!Capacitor.isPluginAvailable('MiseAJour')) { location.href = APK; return; }
+    let barre, texte;
+    const fermer = boite(`<div class="montage-encours"><span class="roue grande"></span><h2>Mise à jour</h2>
+      <div class="jauge"><b></b></div><p class="aide" id="maj-etape">Téléchargement de la nouvelle version…</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#maj-etape', f); });
+    const ecoute = await MiseAJour.addListener('progres', ({ fraction }) => {
+      barre.style.width = `${Math.round(fraction * 100)}%`; texte.textContent = `Téléchargement — ${Math.round(fraction * 100)} %`;
+    });
+    try {
+      const { etat } = await MiseAJour.installer({ url: APK });
+      fermer();
+      if (etat === 'permission') {
+        majApresAutorisation = true;
+        toast('Autorise « Instants » à installer des applis, puis reviens : la mise à jour continuera toute seule.', 7000);
+      } else toast('Touche « Installer » pour finir la mise à jour', 5000);
+    } catch (e) {
+      fermer();
+      toast('Mise à jour impossible dans l\'appli (' + e.message + ') : téléchargement par le navigateur.', 5000);
+      setTimeout(() => { location.href = APK; }, 1500);
+    } finally { ecoute.remove(); }
+    return;
+  }
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     await reg?.update();
@@ -1464,5 +1522,8 @@ async function verifierMiseAJour(signalerSiAJour = false) {
   nuage.envoyerEnAttente();
   router();
   setTimeout(verifierMiseAJour, 2500);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) verifierMiseAJour(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (majApresAutorisation) { majApresAutorisation = false; mettreAJour(); } else verifierMiseAJour();
+  });
 })();

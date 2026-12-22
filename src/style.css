@@ -490,3 +490,9 @@ body.editeur { overflow: hidden; }
 .bandeau-apk b { font-weight: 800; }
 .bandeau-apk small { color: var(--doux); font-size: .76rem; }
 .option-ligne .bouton.petit { flex: none; }
+
+/* petite icône « retoucher » sur chaque vidéo */
+.tuile-retouche { position: absolute; z-index: 2; top: 5px; right: 5px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(255, 255, 255, .9); color: #2b2825; box-shadow: 0 2px 6px rgba(0, 0, 0, .18); }
+.tuile-retouche svg { width: 15px; height: 15px; }
+.tuile .pastille { top: 40px; }
