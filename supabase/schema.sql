@@ -32,6 +32,12 @@ create table if not exists public.clips (
 );
 create index if not exists clips_projet_debut on public.clips (projet_id, debut);
 
+-- Droits de base (les règles RLS ci-dessous filtrent ensuite ligne par ligne)
+grant usage on schema public to authenticated;
+grant select, update on public.projets to authenticated;
+grant select, update, delete on public.membres to authenticated;
+grant select, insert, delete on public.clips to authenticated;
+
 alter table public.projets enable row level security;
 alter table public.membres enable row level security;
 alter table public.clips enable row level security;

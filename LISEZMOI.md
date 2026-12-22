@@ -9,7 +9,11 @@ serveur), puis « Créer le film » les colle en une seule vidéo MP4.
   Partager → « Sur l'écran d'accueil ».
 - **Partage** : Supabase (offre gratuite).
 
-## Activer le partage (une seule fois)
+## Partage
+
+Déjà configuré (projet Supabase « spark killer », voir `src/config.js`). Test à deux membres : `node tools/test-partage.mjs`.
+
+### Refaire la configuration sur un autre projet Supabase
 
 1. Créer un compte sur https://supabase.com puis un projet (région Europe, mot de passe au choix).
 2. Authentication → Sign In / Providers → activer **Allow anonymous sign-ins**.
