@@ -35,5 +35,6 @@ export const I = {
   sonCoupe: t('<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/>'),
   entree: t('<path d="M4 4v16"/><path d="M8 12h12M16 8l4 4-4 4"/>'),
   sortie: t('<path d="M20 4v16"/><path d="M4 12h11M11 8l4 4-4 4"/>'),
+  telecharger: t('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   verrou: t('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
 };

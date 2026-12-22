@@ -172,6 +172,9 @@ async function ecranAccueil() {
     <main class="accueil">
       <h1 class="salut">${salut} ${esc(prenom)}</h1>
       <p class="sous-titre">${infos.length ? 'Tes souvenirs à plusieurs' : 'Prêt pour un premier souvenir ?'}</p>
+      ${!natif && /android/i.test(navigator.userAgent) && !localStorage.getItem('instants-sans-apk') ? `<div class="bandeau-apk">${I.telecharger}
+        <span><b>L'appli Android</b><small>Plus pratique que le site</small></span>
+        <a class="bouton petit" href="${APK}" download>Télécharger</a><button class="icone petit" id="sans-apk" aria-label="Masquer">${I.fermer}</button></div>` : ''}
       ${!nuage.actif() ? `<div class="bandeau">${I.alerte}<span>Hors ligne : les projets restent sur ce téléphone. <a href="#/reglages">Réglages</a></span></div>` : ''}
       <div class="actions-accueil">
         <button class="tuile-action principale" id="nouveau"><span class="rond">${I.plus}</span><b>Nouveau projet</b><small>Anniversaire, vacances…</small></button>
@@ -188,6 +191,7 @@ async function ecranAccueil() {
         : `<div class="vide">${I.film}<p>Crée un projet, puis envoie son code à la famille :<br>chacun filme de son côté, tout arrive au même endroit.</p></div>`}
     </main>`;
   $('#reglages').onclick = () => aller('/reglages');
+  $('#sans-apk') && ($('#sans-apk').onclick = (e) => { localStorage.setItem('instants-sans-apk', '1'); e.target.closest('.bandeau-apk').remove(); });
   $('#nouveau').onclick = async () => {
     const nom = await demander('Nouveau projet', { placeholder: 'Ex. : Noël chez Mamie', bouton: 'Créer' });
     if (!nom) return;
@@ -1372,6 +1376,8 @@ async function ecranReglages() {
       <h2 class="section">Application</h2>
       <div class="option-ligne"><div><b>Version ${VERSION}</b><span>${natif ? 'Appli Android' : 'Version web (iPhone, ordinateur)'}</span></div>
         <button class="bouton petit secondaire" id="maj">Vérifier</button></div>
+      ${natif ? '' : `<div class="option-ligne"><div><b>${I.telecharger} Appli Android</b><span>Fichier APK, à installer sur un téléphone Android</span></div>
+        <a class="bouton petit" href="${APK}" download>Télécharger</a></div>`}
       <p class="aide petit">Les vidéos restent aussi sur ce téléphone. Pense à « Sauvegarder toutes les vidéos d'origine » (menu ⋯ d'un projet) de temps en temps : l'espace en ligne gratuit est limité à 1 Go.</p>
     </main>`;
   $('#maj').onclick = () => verifierMiseAJour(true);

@@ -481,3 +481,12 @@ body.editeur { overflow: hidden; }
 .ordre-ligne span:not(.ordre-poignee) { flex: 1; display: grid; font-size: .88rem; font-weight: 700; }
 .ordre-ligne small { color: var(--doux); font-size: .74rem; font-weight: 500; }
 .ordre-poignee { display: grid; place-items: center; width: 34px; height: 44px; color: var(--pale); cursor: grab; touch-action: none; }
+
+/* ---------- appli Android (sur le site) ---------- */
+.bandeau-apk { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; padding: 12px 8px 12px 14px; border-radius: 22px;
+  background: var(--surface); box-shadow: var(--ombre); }
+.bandeau-apk > svg { color: var(--accent); }
+.bandeau-apk span { flex: 1; display: grid; line-height: 1.25; }
+.bandeau-apk b { font-weight: 800; }
+.bandeau-apk small { color: var(--doux); font-size: .76rem; }
+.option-ligne .bouton.petit { flex: none; }
