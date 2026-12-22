@@ -49,10 +49,33 @@ ok(dl.size === 1000, 'A récupère la vidéo de B');
 const dlC = await C.storage.from('clips').download(cb.chemin);
 ok(!!dlC.error, "un inconnu ne peut pas télécharger les vidéos");
 
+// --- montage libre désactivé (par défaut) : chacun ne supprime que ses clips
 const supprAutre = await A.from('clips').delete().eq('id', cb.id).select();
-ok(!supprAutre.error && supprAutre.data.length === 0, "A ne peut pas supprimer le clip de B");
-verif(await B.from('clips').delete().eq('id', cb.id), 'B supprime son clip');
-await B.storage.from('clips').remove([cb.chemin]);
+ok(!supprAutre.error && supprAutre.data.length === 0, "montage libre éteint : A ne peut pas supprimer le clip de B");
+const rmAutre = await A.storage.from('clips').remove([cb.chemin]);
+ok(!rmAutre.error && rmAutre.data.length === 0, "montage libre éteint : A ne peut pas effacer la vidéo de B");
+ok(!(await A.storage.from('clips').download(cb.chemin)).error, 'la vidéo de B est toujours là');
+
+// --- seul le créateur change le réglage
+const parB = await B.from('projets').update({ montage_libre: true }).eq('id', p.id).select();
+ok(!parB.error ? parB.data.length === 0 : true, "B (pas créateur) ne peut pas activer le montage libre");
+const code = await A.from('projets').update({ code: 'AAAAAA' }).eq('id', p.id).select();
+ok(!!code.error, 'personne ne peut changer le code d’invitation');
+const active = verif(await A.from('projets').update({ montage_libre: true }).eq('id', p.id).select('montage_libre'), 'A active');
+ok(active[0]?.montage_libre === true, 'A (créateur) active le montage libre');
+const vuParB = verif(await B.from('projets').select('montage_libre').eq('id', p.id), 'B lit le réglage');
+ok(vuParB[0]?.montage_libre === true, 'B voit le réglage activé');
+
+// --- montage libre activé : C (inconnu) toujours refusé, A supprime le clip de B
+const parC = await C.from('clips').delete().eq('id', ca.id).select();
+ok(!parC.error && parC.data.length === 0, 'un inconnu ne peut toujours rien supprimer');
+const rmC = await C.storage.from('clips').remove([ca.chemin]);
+ok(!rmC.error && rmC.data.length === 0, 'un inconnu ne peut pas effacer de vidéo');
+const ligne = verif(await A.from('clips').delete().eq('id', cb.id).select(), 'A supprime le clip de B');
+ok(ligne.length === 1, 'montage libre : A supprime la fiche du clip de B');
+const fichier = verif(await A.storage.from('clips').remove([cb.chemin]), 'A efface la vidéo de B');
+ok(fichier.length === 1, 'montage libre : A efface vraiment la vidéo de B');
+ok(!!(await B.storage.from('clips').download(cb.chemin)).error, 'la vidéo de B n’existe plus en ligne');
 const apres = verif(await A.from('clips').select('id').eq('projet_id', p.id), 'liste après suppression');
 ok(apres.length === 1, 'le clip supprimé disparaît pour tout le monde');
 
@@ -64,3 +87,4 @@ ok(!bApres.error && bApres.data.length === 0, 'après avoir quitté, B ne voit p
 await A.storage.from('clips').remove([ca.chemin]);
 await A.from('clips').delete().eq('id', ca.id);
 console.log('fin du test (projet de test laissé vide :', p.code + ')');
+process.exit(process.exitCode ?? 0);

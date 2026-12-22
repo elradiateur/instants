@@ -82,6 +82,7 @@ export async function envoyer(clip) {
   const { error: e2 } = await sb.from('clips').upsert({
     id: clip.id, projet_id: clip.projetId, auteur: clip.auteur, debut: new Date(clip.debut).toISOString(),
     duree_ms: Math.round(clip.dureeMs), chemin, mime: clip.mime, taille: clip.taille, heure_approx: !!clip.heureApprox,
+    miniature: clip.miniature && clip.miniature.length < 60000 ? clip.miniature : null,
   }, { onConflict: 'id', ignoreDuplicates: true });
   if (e2) throw erreur(e2);
   clip.envoye = true; clip.chemin = chemin;
@@ -121,20 +122,51 @@ export async function recevoir(projet, prenom) {
     if (!projet.code) return;
     await rejoindre(projet.code, prenom);
   }
+  // Réglages du projet (nom, montage libre) : ils peuvent avoir changé chez le créateur.
+  const { data: pr } = await sb.from('projets').select('nom,montage_libre,cree_par').eq('id', projetId).maybeSingle();
+  if (pr) {
+    const avant = JSON.stringify([projet.nom, projet.montageLibre, projet.createur]);
+    projet.nom = pr.nom; projet.montageLibre = !!pr.montage_libre; projet.createur = pr.cree_par;
+    if (JSON.stringify([projet.nom, projet.montageLibre, projet.createur]) !== avant) await projetsLocaux.ecrire(projet);
+  }
   const { data, error } = await sb.from('clips').select('*').eq('projet_id', projetId).order('debut');
   if (error) throw erreur(error);
   const locaux = new Map((await clipsLocaux.duProjet(projetId)).map(c => [c.id, c]));
   const distants = new Set();
   for (const r of data) {
     distants.add(r.id);
-    if (locaux.has(r.id)) continue;
+    const l = locaux.get(r.id);
+    if (l) {
+      if (!l.miniature && r.miniature) { l.miniature = r.miniature; await clipsLocaux.ecrire(l); }
+      continue;
+    }
     await clipsLocaux.ecrire({
       id: r.id, projetId, debut: new Date(r.debut).getTime(), dureeMs: r.duree_ms, mime: r.mime, taille: r.taille,
       auteur: r.auteur, userId: r.user_id, heureApprox: r.heure_approx, blob: null, envoye: true, chemin: r.chemin,
+      miniature: r.miniature || null,
     });
   }
-  // Un clip supprimé par son auteur disparaît aussi chez les autres.
-  for (const c of locaux.values()) if (c.envoye && !distants.has(c.id)) await clipsLocaux.supprimer(c.id);
+  // Un clip supprimé en ligne disparaît chez les autres. Mais l'auteur garde TOUJOURS sa vidéo d'origine
+  // sur son téléphone (marquée « retirée du projet »), pour qu'une fausse manip ne perde jamais un souvenir.
+  for (const c of locaux.values()) {
+    if (!c.envoye || distants.has(c.id) || c.retire) continue;
+    if (c.blob && (!c.userId || c.userId === uid)) { c.retire = true; await clipsLocaux.ecrire(c); }
+    else await clipsLocaux.supprimer(c.id);
+  }
+}
+
+// Remet en ligne un clip retiré du projet (il est renvoyé).
+export async function remettre(clip) {
+  clip.retire = false; clip.envoye = false; clip.echec = null;
+  await clipsLocaux.ecrire(clip);
+}
+
+export async function reglerMontageLibre(projet, actif) {
+  const { data, error } = await sb.from('projets').update({ montage_libre: actif }).eq('id', projet.id).select('montage_libre');
+  if (error) throw erreur(error);
+  if (!data.length) throw new Error('Seule la personne qui a créé le projet peut changer ce réglage.');
+  projet.montageLibre = !!data[0].montage_libre;
+  await projetsLocaux.ecrire(projet);
 }
 
 export async function telecharger(clip) {
@@ -147,10 +179,12 @@ export async function telecharger(clip) {
 }
 
 export async function supprimer(clip) {
-  if (clip.envoye) {
-    const { error } = await sb.from('clips').delete().eq('id', clip.id);
+  if (clip.envoye && !clip.retire) {
+    const { data, error } = await sb.from('clips').delete().eq('id', clip.id).select('id');
     if (error) throw erreur(error);
-    await sb.storage.from('clips').remove([clip.chemin]);
+    if (!data.length) throw new Error('Tu ne peux supprimer que tes clips (sauf si le créateur active le montage libre).');
+    const { data: f, error: ef } = await sb.storage.from('clips').remove([clip.chemin]);
+    if (ef || !f?.length) console.warn('fichier non effacé en ligne', clip.chemin, ef);
   }
   await clipsLocaux.supprimer(clip.id);
 }

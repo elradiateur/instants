@@ -1,11 +1,13 @@
+import '@fontsource-variable/bricolage-grotesque';
 import './style.css';
 import * as local from './stockage.js';
 import * as nuage from './nuage.js';
 import { Camera, dureeFichier } from './camera.js';
 import { partager, garderDansDocuments } from './fichiers.js';
+import { I } from './icones.js';
 
 const app = document.getElementById('app');
-const COULEURS = ['#ff6b4a', '#3fb6ff', '#ffc531', '#7ce07a', '#c38bff', '#ff7fb5', '#4fe0d0', '#ff9f43'];
+const COULEURS = ['#ff7a59', '#4cc3ff', '#ffc94d', '#7ee08a', '#c99bff', '#ff86c1', '#52e3d3', '#ffa24c'];
 let prenom = '';
 let camera = null;
 let rafraichir = null; // re-dessine l'écran courant
@@ -14,26 +16,37 @@ let sonde = null;      // minuterie de l'écran projet
 // ---------- outils ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (sel, el = app) => el.querySelector(sel);
+const $$ = (sel, el = app) => [...el.querySelectorAll(sel)];
 const dureeTxt = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`; };
+const dixiemes = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1).replace('.', ',')} s`;
+const dureeCourte = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const tailleTxt = (o) => o > 1e9 ? `${(o / 1e9).toFixed(2)} Go` : o > 1e6 ? `${(o / 1e6).toFixed(1)} Mo` : `${Math.round(o / 1e3)} ko`;
-const heureTxt = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const jourTxt = (ms) => new Date(ms).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const heureTxt = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const heureSec = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const jourTxt = (ms) => new Date(ms).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const jourLong = (ms) => new Date(ms).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
 function couleur(nom) { let h = 0; for (const c of String(nom)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COULEURS[h % COULEURS.length]; }
+const initiale = (nom) => esc(String(nom || '?').trim().charAt(0).toUpperCase() || '?');
+const avatar = (nom, classe = '') => `<span class="avatar ${classe}" style="--c:${couleur(nom)}" title="${esc(nom)}">${initiale(nom)}</span>`;
+const pileAvatars = (noms, max = 5) => `<span class="pile">${noms.slice(0, max).map(n => avatar(n)).join('')}${noms.length > max ? `<span class="avatar plus">+${noms.length - max}</span>` : ''}</span>`;
 
 function toast(texte, duree = 3000) {
+  document.querySelectorAll('.toast').forEach(t => t.remove());
   const t = document.createElement('div');
   t.className = 'toast'; t.textContent = texte;
   document.body.appendChild(t);
-  setTimeout(() => t.classList.add('vu'), 10);
+  requestAnimationFrame(() => t.classList.add('vu'));
   setTimeout(() => { t.classList.remove('vu'); setTimeout(() => t.remove(), 300); }, duree);
 }
 
-function boite(html, init) {
+function boite(html, init, classe = '') {
   const fond = document.createElement('div');
   fond.className = 'fond';
-  fond.innerHTML = `<div class="boite">${html}</div>`;
+  fond.innerHTML = `<div class="boite ${classe}"><div class="poignee"></div>${html}</div>`;
   document.body.appendChild(fond);
-  const fermer = () => fond.remove();
+  requestAnimationFrame(() => fond.classList.add('ouvert'));
+  const fermer = () => { fond.classList.remove('ouvert'); setTimeout(() => fond.remove(), 200); };
   fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
   init?.(fond, fermer);
   return fermer;
@@ -42,23 +55,25 @@ function boite(html, init) {
 function demander(titre, { placeholder = '', valeur = '', bouton = 'Valider', aide = '', majuscules = false } = {}) {
   return new Promise((ok) => {
     boite(`<h2>${esc(titre)}</h2>${aide ? `<p class="aide">${aide}</p>` : ''}
-      <input class="champ" ${majuscules ? 'style="text-transform:uppercase;letter-spacing:.2em"' : ''}
-        placeholder="${esc(placeholder)}" value="${esc(valeur)}" maxlength="80">
+      <input class="champ ${majuscules ? 'code-saisie' : ''}" placeholder="${esc(placeholder)}" value="${esc(valeur)}" maxlength="80"
+        ${majuscules ? 'autocapitalize="characters" autocomplete="off" spellcheck="false"' : ''}>
       <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button>
       <button class="bouton" data-a="oui">${esc(bouton)}</button></div>`, (f, fermer) => {
       const champ = $('input', f);
-      setTimeout(() => champ.focus(), 50);
-      const fin = (v) => { fermer(); ok(v); };
+      setTimeout(() => champ.focus(), 60);
+      let fini = false;
+      const fin = (v) => { if (fini) return; fini = true; fermer(); ok(v); };
       $('[data-a=non]', f).onclick = () => fin(null);
       $('[data-a=oui]', f).onclick = () => fin(champ.value.trim() || null);
       champ.onkeydown = (e) => { if (e.key === 'Enter') fin(champ.value.trim() || null); };
+      f.addEventListener('click', (e) => { if (e.target === f) fin(null); });
     });
   });
 }
 
 function confirmer(texte, bouton = 'Supprimer') {
   return new Promise((ok) => {
-    boite(`<p>${texte}</p><div class="rangee"><button class="bouton discret" data-a="non">Annuler</button>
+    boite(`<p class="question">${texte}</p><div class="rangee"><button class="bouton discret" data-a="non">Annuler</button>
       <button class="bouton danger" data-a="oui">${esc(bouton)}</button></div>`, (f, fermer) => {
       $('[data-a=non]', f).onclick = () => { fermer(); ok(false); };
       $('[data-a=oui]', f).onclick = () => { fermer(); ok(true); };
@@ -66,21 +81,22 @@ function confirmer(texte, bouton = 'Supprimer') {
   });
 }
 
-// Petite image du clip (première seconde), gardée avec le clip.
+// Petite image du clip (vers 0,3 s), gardée avec le clip et partagée avec les autres.
 function miniature(blob) {
   return new Promise((ok) => {
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto';
     const url = URL.createObjectURL(blob);
-    const fin = (r) => { URL.revokeObjectURL(url); ok(r); };
-    v.onloadeddata = () => { v.currentTime = Math.min(0.3, (v.duration || 1) / 2); };
+    let fini = false;
+    const fin = (r) => { if (fini) return; fini = true; URL.revokeObjectURL(url); ok(r); };
+    v.onloadeddata = () => { v.currentTime = Math.min(0.3, (isFinite(v.duration) ? v.duration : 1) / 2); };
     v.onseeked = () => {
       try {
         const c = document.createElement('canvas');
-        const r = v.videoWidth / v.videoHeight || 1;
-        c.height = 160; c.width = Math.round(160 * r);
+        const r = v.videoWidth / v.videoHeight || 0.75;
+        c.height = 240; c.width = Math.round(240 * r);
         c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-        fin(c.toDataURL('image/jpeg', 0.7));
+        fin(c.toDataURL('image/jpeg', 0.72));
       } catch (_) { fin(null); }
     };
     v.onerror = () => fin(null);
@@ -89,10 +105,18 @@ function miniature(blob) {
   });
 }
 
+const fondImage = (img) => img ? `style="background-image:url(${img})"` : '';
+
+function mosaique(images, classe = 'mosaique') {
+  const im = images.filter(Boolean).slice(0, 4);
+  if (!im.length) return `<div class="${classe} vide-mosaique">${I.film}</div>`;
+  return `<div class="${classe} n${im.length}">${im.map(x => `<i ${fondImage(x)}></i>`).join('')}</div>`;
+}
+
 // ---------- navigation (#/…, le bouton retour d'Android marche tout seul) ----------
 function aller(route, remplacer = false) {
-  if (remplacer) history.replaceState(null, '', '#' + route); else location.hash = route;
-  if (remplacer) router();
+  if (remplacer) { history.replaceState(null, '', '#' + route); router(); }
+  else location.hash = route;
 }
 window.addEventListener('hashchange', router);
 
@@ -105,6 +129,7 @@ async function router() {
   let m;
   if ((m = r.match(/^\/p\/([\w-]+)\/camera$/))) return ecranCamera(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)\/film$/))) return ecranLecture(m[1]);
+  if ((m = r.match(/^\/p\/([\w-]+)\/montage$/))) return ecranMontage(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)$/))) return ecranProjet(m[1]);
   if (r === '/reglages') return ecranReglages();
   return ecranAccueil();
@@ -112,11 +137,15 @@ async function router() {
 
 // ---------- écrans ----------
 function ecranBienvenue() {
-  app.innerHTML = `<main class="centre">
-    <div class="logo">Instants</div>
-    <p class="accroche">Filmez à plusieurs, chacun avec son téléphone.<br>Les clips se rangent tout seuls dans l'ordre où ils ont été pris.</p>
-    <input class="champ" id="prenom" placeholder="Ton prénom" maxlength="40" autocomplete="given-name">
-    <button class="bouton large" id="go">C'est parti</button></main>`;
+  app.innerHTML = `<main class="bienvenue">
+    <div class="deco" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="bloc">
+      <div class="logo">Instants</div>
+      <p class="accroche">Filmez à plusieurs, chacun avec son téléphone.<br>Les clips se rangent tout seuls dans l'ordre où ils ont été pris, et deviennent un film.</p>
+      <label class="etiquette" for="prenom">Comment tu t'appelles ?</label>
+      <input class="champ" id="prenom" placeholder="Ton prénom" maxlength="40" autocomplete="given-name">
+      <button class="bouton large" id="go">C'est parti</button>
+    </div></main>`;
   const go = async () => {
     const v = $('#prenom').value.trim();
     if (!v) return $('#prenom').focus();
@@ -131,24 +160,31 @@ function ecranBienvenue() {
 async function ecranAccueil() {
   const liste = await local.projets.tous();
   const infos = await Promise.all(liste.map(async p => {
-    const c = await local.clips.duProjet(p.id);
-    return { p, n: c.length, duree: c.reduce((s, x) => s + x.dureeMs, 0), image: c.find(x => x.miniature)?.miniature };
+    const c = (await local.clips.duProjet(p.id)).filter(x => !x.retire);
+    return { p, n: c.length, duree: c.reduce((s, x) => s + x.dureeMs, 0), images: c.slice(-4).map(x => x.miniature), dernier: c.at(-1)?.debut };
   }));
+  const heure = new Date().getHours();
+  const salut = heure < 5 || heure >= 18 ? 'Bonsoir' : 'Bonjour';
   app.innerHTML = `<header class="barre"><div class="logo petit">Instants</div>
-      <button class="icone" id="reglages" aria-label="Réglages">⚙</button></header>
-    <main>
-      ${!nuage.actif() ? `<div class="bandeau">Mode hors ligne : les projets restent sur ce téléphone.
-        <a href="#/reglages">Activer le partage</a></div>` : ''}
-      <div class="actions">
-        <button class="bouton" id="nouveau">＋ Nouveau projet</button>
-        <button class="bouton secondaire" id="rejoindre" ${nuage.actif() ? '' : 'disabled'}>Rejoindre avec un code</button>
+      <button class="icone" id="reglages" aria-label="Réglages">${I.reglages}</button></header>
+    <main class="accueil">
+      <h1 class="salut">${salut} ${esc(prenom)}</h1>
+      <p class="sous-titre">${infos.length ? 'Tes souvenirs à plusieurs' : 'Prêt pour un premier souvenir ?'}</p>
+      ${!nuage.actif() ? `<div class="bandeau">${I.alerte}<span>Hors ligne : les projets restent sur ce téléphone. <a href="#/reglages">Réglages</a></span></div>` : ''}
+      <div class="actions-accueil">
+        <button class="tuile-action principale" id="nouveau"><span class="rond">${I.plus}</span><b>Nouveau projet</b><small>Anniversaire, vacances…</small></button>
+        <button class="tuile-action" id="rejoindre" ${nuage.actif() ? '' : 'disabled'}><span class="rond">${I.groupe}</span><b>Rejoindre</b><small>Avec un code</small></button>
       </div>
-      ${infos.length ? `<div class="grille">${infos.map(({ p, n, duree, image }) => `
-        <a class="carte" href="#/p/${p.id}">
-          <div class="vignette" style="${image ? `background-image:url(${image})` : ''}">${image ? '' : '🎬'}</div>
-          <div class="carte-texte"><b>${esc(p.nom)}</b>
-          <span>${n} clip${n > 1 ? 's' : ''} · ${dureeTxt(duree)}${p.distant ? ' · partagé' : ''}</span></div></a>`).join('')}</div>`
-        : `<p class="vide">Aucun projet pour l'instant.<br>Crée-en un (anniversaire, vacances, mariage…) puis invite la famille avec son code.</p>`}
+      ${infos.length ? `<h2 class="section">Projets</h2><div class="liste-projets">${infos.map(({ p, n, duree, images, dernier }) => `
+        <a class="carte-projet" href="#/p/${p.id}">
+          ${mosaique(images)}
+          <div class="voile"></div>
+          <div class="carte-infos">
+            <b>${esc(p.nom)}</b>
+            <span>${pluriel(n, 'clip')} · ${dureeTxt(duree)}${dernier ? ` · ${esc(jourTxt(dernier))}` : ''}</span>
+            ${p.gens?.length ? pileAvatars(p.gens) : p.distant ? '' : '<span class="etiquette-mini">sur ce téléphone</span>'}
+          </div></a>`).join('')}</div>`
+        : `<div class="vide">${I.film}<p>Crée un projet, puis envoie son code à la famille :<br>chacun filme de son côté, tout arrive au même endroit.</p></div>`}
     </main>`;
   $('#reglages').onclick = () => aller('/reglages');
   $('#nouveau').onclick = async () => {
@@ -158,7 +194,7 @@ async function ecranAccueil() {
       let p;
       if (nuage.actif()) {
         const d = await nuage.creerProjet(nom, prenom);
-        p = { id: d.id, nom: d.nom, code: d.code, distant: true, creeLe: Date.now() };
+        p = { id: d.id, nom: d.nom, code: d.code, distant: true, creeLe: Date.now(), createur: d.cree_par, montageLibre: false, gens: [prenom] };
       } else p = { id: local.uuid(), nom, code: null, distant: false, creeLe: Date.now() };
       await local.projets.ecrire(p);
       aller('/p/' + p.id);
@@ -166,77 +202,97 @@ async function ecranAccueil() {
   };
   $('#rejoindre').onclick = async () => {
     const code = await demander('Rejoindre un projet', { placeholder: 'CODE', bouton: 'Rejoindre', majuscules: true,
-      aide: 'Demande le code à 6 lettres à la personne qui a créé le projet.' });
+      aide: 'Demande le code à 6 caractères à la personne qui a créé le projet.' });
     if (!code) return;
     try {
       const d = await nuage.rejoindre(code, prenom);
-      if (!(await local.projets.lire(d.id))) await local.projets.ecrire({ id: d.id, nom: d.nom, code: d.code, distant: true, creeLe: Date.now() });
+      if (!(await local.projets.lire(d.id)))
+        await local.projets.ecrire({ id: d.id, nom: d.nom, code: d.code, distant: true, creeLe: Date.now(), createur: d.cree_par, montageLibre: !!d.montage_libre });
       aller('/p/' + d.id);
     } catch (e) { toast(e.message); }
   };
 }
 
+const peutSupprimer = (p, c, monUid) => !p.distant || c.retire || !c.userId || c.userId === monUid || !!p.montageLibre;
+
 async function ecranProjet(id) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
   let monUid = await nuage.monId();
-  let gens = [];
 
   const dessiner = async () => {
-    const liste = await local.clips.duProjet(id);
-    const total = liste.reduce((s, c) => s + c.dureeMs, 0);
+    const tous = await local.clips.duProjet(id);
+    const liste = tous.filter(c => !c.retire);
+    const retires = tous.filter(c => c.retire);
+    const dansFilm = liste.filter(c => !c.horsFilm);
+    const total = dansFilm.reduce((s, c) => s + c.dureeMs, 0);
     const taille = liste.reduce((s, c) => s + (c.taille || 0), 0);
-    const attente = p.distant ? liste.filter(c => !c.envoye).length : 0;
-    let jour = '';
-    const lignes = liste.map(c => {
-      const j = jourTxt(c.debut);
-      const entete = j !== jour ? `<h3 class="jour">${esc(j)}</h3>` : '';
-      jour = j;
-      const moi = !c.userId || c.userId === monUid;
-      const etat = !p.distant ? '' : c.echec ? `<span class="etat echec" title="${esc(c.echec)}">non envoyé</span>`
-        : !c.envoye ? '<span class="etat attente">envoi…</span>'
-        : !c.blob ? '<span class="etat nuage">en ligne</span>' : '';
-      return `${entete}<div class="clip" data-id="${c.id}">
-        <div class="mini" style="${c.miniature ? `background-image:url(${c.miniature})` : ''};border-color:${couleur(c.auteur)}">${c.miniature ? '' : '▶'}</div>
-        <div class="clip-texte"><b style="color:${couleur(c.auteur)}">${esc(c.auteur)}</b>
-          <span>${heureTxt(c.debut)}${c.heureApprox ? ' ≈' : ''} · ${dureeTxt(c.dureeMs)}</span></div>
-        ${etat}${moi ? `<button class="icone suppr" data-suppr="${c.id}" aria-label="Supprimer">🗑</button>` : ''}</div>`;
-    }).join('');
-    app.innerHTML = `<header class="barre"><a class="icone" href="#/" aria-label="Retour">‹</a>
-        <div class="titre">${esc(p.nom)}</div><button class="icone" id="menu" aria-label="Options">⋯</button></header>
-      <main class="projet">
-        ${p.distant ? `<button class="code" id="code"><span>Code d'invitation</span><b>${esc(p.code)}</b><span>toucher pour envoyer</span></button>
-          <p class="gens">${gens.map(g => `<span style="color:${couleur(g.prenom)}">● ${esc(g.prenom)}</span>`).join(' ')}</p>` : ''}
-        <div class="resume">${liste.length} clip${liste.length > 1 ? 's' : ''} · ${dureeTxt(total)} · ${tailleTxt(taille)}
-          ${attente ? ` · <b>${attente} en attente d'envoi</b>` : ''}</div>
-        <div class="actions">
-          <button class="bouton" id="filmer">● Filmer</button>
-          <label class="bouton secondaire">Importer<input type="file" accept="video/*" multiple id="importer" hidden></label>
+    const attente = p.distant ? liste.filter(c => !c.envoye && !c.echec).length : 0;
+    const echecs = p.distant ? liste.filter(c => c.echec).length : 0;
+    const gens = p.gens || [];
+
+    // regroupe par jour
+    const jours = [];
+    for (const c of liste) {
+      const j = jourLong(c.debut);
+      if (!jours.length || jours.at(-1).j !== j) jours.push({ j, clips: [] });
+      jours.at(-1).clips.push(c);
+    }
+    const tuile = (c) => {
+      const etat = !p.distant ? '' : c.echec ? `<span class="pastille rouge" title="${esc(c.echec)}">${I.alerte}</span>`
+        : !c.envoye ? `<span class="pastille jaune envoi">${I.envoi}</span>`
+        : !c.blob ? `<span class="pastille">${I.nuage}</span>` : '';
+      return `<button class="tuile ${c.horsFilm ? 'hors' : ''}" data-id="${c.id}" aria-label="Clip de ${esc(c.auteur)} à ${heureTxt(c.debut)}">
+        <span class="image" ${fondImage(c.miniature)}>${c.miniature ? '' : I.film}</span>
+        ${avatar(c.auteur, 'mini')}${etat}
+        ${c.horsFilm ? `<span class="hors-film">${I.oeilBarre}</span>` : ''}
+        <span class="bas-tuile"><span>${heureTxt(c.debut)}${c.heureApprox ? '≈' : ''}</span><span>${dureeCourte(c.dureeMs)}</span></span>
+      </button>`;
+    };
+
+    app.innerHTML = `<div class="projet">
+      <header class="couverture">
+        ${mosaique(liste.slice(-4).map(c => c.miniature), 'mosaique fond-couv')}
+        <div class="voile"></div>
+        <div class="barre transparente"><a class="icone verre" href="#/" aria-label="Retour">${I.retour}</a>
+          <button class="icone verre" id="menu" aria-label="Options">${I.plus3}</button></div>
+        <div class="couv-texte">
+          <h1>${esc(p.nom)}</h1>
+          <p>${pluriel(dansFilm.length, 'clip')} · ${dureeTxt(total)} de film${taille ? ` · ${tailleTxt(taille)}` : ''}</p>
+          <div class="couv-ligne">
+            ${gens.length ? pileAvatars(gens, 6) : ''}
+            ${p.distant ? `<button class="puce-code" id="code" aria-label="Envoyer le code d'invitation">${I.partager}<span>${esc(p.code)}</span></button>` : '<span class="etiquette-mini">sur ce téléphone</span>'}
+            ${p.montageLibre ? `<span class="etiquette-mini libre">${I.ciseaux} montage libre</span>` : ''}
+          </div>
         </div>
-        ${liste.length ? `<div class="actions">
-          <button class="bouton secondaire" id="voir">▶ Regarder</button>
-          <button class="bouton secondaire" id="monter">🎞 Créer le film</button></div>` : ''}
-        <div class="frise">${lignes || '<p class="vide">Pas encore de clip. Appuie sur Filmer et maintiens le bouton rond pour enregistrer.</p>'}</div>
-      </main>`;
+      </header>
+      <main class="contenu">
+        ${attente || echecs ? `<div class="bandeau">${attente ? `${I.envoi}<span>${pluriel(attente, 'clip')} en cours d'envoi…</span>` : ''}${echecs ? `${I.alerte}<span>${pluriel(echecs, 'clip')} non envoyé${echecs > 1 ? 's' : ''} (trop lourd ?)</span>` : ''}</div>` : ''}
+        ${liste.length ? jours.map(({ j, clips }) => `<h2 class="jour">${esc(j)}</h2><div class="grille-clips">${clips.map(tuile).join('')}</div>`).join('')
+          : `<div class="vide">${I.camera}<p>Pas encore de clip.<br>Appuie sur <b>Filmer</b> et maintiens le gros bouton rond pour enregistrer.</p></div>`}
+        ${retires.length ? `<h2 class="jour sans-maj">Retirés du projet <small>· gardés sur ce téléphone</small></h2>
+          <div class="grille-clips">${retires.map(c => tuile(c)).join('')}</div>` : ''}
+        <div class="espace-dock"></div>
+      </main>
+      <nav class="dock">
+        <label class="dock-bouton">${I.importer}<span>Importer</span><input type="file" accept="video/*" multiple id="importer" hidden></label>
+        <button class="dock-bouton" id="editer" ${liste.length ? '' : 'disabled'}>${I.ciseaux}<span>Montage</span></button>
+        <button class="dock-filmer" id="filmer" aria-label="Filmer"><span></span></button>
+        <button class="dock-bouton" id="voir" ${dansFilm.length ? '' : 'disabled'}>${I.lecture}<span>Regarder</span></button>
+        <button class="dock-bouton" id="monter" ${dansFilm.length ? '' : 'disabled'}>${I.film}<span>Film</span></button>
+      </nav></div>`;
     $('#filmer').onclick = () => aller(`/p/${id}/camera`);
-    $('#voir') && ($('#voir').onclick = () => aller(`/p/${id}/film`));
-    $('#monter') && ($('#monter').onclick = () => creerFilm(p));
+    $('#voir').onclick = () => aller(`/p/${id}/film`);
+    $('#editer').onclick = () => aller(`/p/${id}/montage`);
+    $('#monter').onclick = () => creerFilm(p);
     $('#importer').onchange = (e) => importer(p, [...e.target.files]);
-    $('#menu').onclick = () => menuProjet(p);
+    $('#menu').onclick = () => menuProjet(p, monUid);
     $('#code') && ($('#code').onclick = async () => {
-      const texte = `Rejoins « ${p.nom} » sur Instants pour ajouter tes vidéos ! Code : ${p.code}`;
+      const texte = `Rejoins « ${p.nom} » sur Instants pour ajouter tes vidéos ! Code : ${p.code}\nhttps://elradiateur.github.io/instants/`;
       try { if (navigator.share) await navigator.share({ text: texte }); else { await navigator.clipboard.writeText(p.code); toast('Code copié'); } }
       catch (_) {}
     });
-    app.querySelectorAll('.clip').forEach(el => el.onclick = (e) => {
-      if (e.target.closest('[data-suppr]')) return;
-      voirClip(liste.find(c => c.id === el.dataset.id));
-    });
-    app.querySelectorAll('[data-suppr]').forEach(b => b.onclick = async () => {
-      const c = liste.find(x => x.id === b.dataset.suppr);
-      if (!(await confirmer(p.distant ? 'Supprimer ce clip pour tout le monde ?' : 'Supprimer ce clip ?'))) return;
-      try { await (p.distant ? nuage.supprimer(c) : local.clips.supprimer(c.id)); dessiner(); } catch (e) { toast(e.message); }
-    });
+    $$('.tuile').forEach(el => el.onclick = () => ficheClip(p, tous.find(c => c.id === el.dataset.id), monUid));
   };
 
   const synchro = async () => {
@@ -244,7 +300,8 @@ async function ecranProjet(id) {
     try {
       await nuage.envoyerEnAttente(() => rafraichir?.());
       await nuage.recevoir(p, prenom);
-      gens = await nuage.membres(id);
+      const g = (await nuage.membres(id)).map(m => m.prenom);
+      if (JSON.stringify(g) !== JSON.stringify(p.gens)) { p.gens = g; await local.projets.ecrire(p); }
       monUid = await nuage.monId();
       if (rafraichir === dessiner) dessiner();
     } catch (e) { console.warn(e); }
@@ -255,13 +312,48 @@ async function ecranProjet(id) {
   sonde = setInterval(synchro, 20000);
 }
 
+function ficheClip(p, c, monUid) {
+  if (!c) return;
+  const moi = !c.userId || c.userId === monUid;
+  const suppr = peutSupprimer(p, c, monUid);
+  boite(`<div class="apercu-cadre"><video class="apercu" controls autoplay playsinline ${c.miniature ? `poster="${c.miniature}"` : ''}></video></div>
+    <div class="fiche-entete">${avatar(c.auteur)}<div><b>${esc(c.auteur)}</b>
+      <span>${esc(jourLong(c.debut))} à ${heureSec(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''} · ${dureeTxt(c.dureeMs)}</span></div></div>
+    ${c.retire ? `<p class="aide">Ce clip a été retiré du projet par quelqu'un d'autre. Ta vidéo d'origine est gardée sur ce téléphone.</p>
+      <button class="bouton large" data-a="remettre">${I.remettre} Le remettre dans le projet</button>`
+    : `<button class="bouton large secondaire" data-a="film">${c.horsFilm ? `${I.oeil} Remettre dans le film` : `${I.oeilBarre} Ne pas mettre dans le film`}</button>`}
+    ${suppr ? `<button class="bouton large danger-doux" data-a="suppr">${I.poubelle} Supprimer${p.distant && !c.retire ? ' pour tout le monde' : ''}</button>` : ''}
+    ${!suppr ? `<p class="aide petit">${I.verrou} Seul·e ${esc(c.auteur)} peut supprimer ce clip, sauf si le créateur du projet active le « montage libre ».</p>` : ''}
+    ${!moi && suppr && p.distant && !c.retire ? `<p class="aide petit">Montage libre : ${esc(c.auteur)} gardera sa vidéo d'origine sur son téléphone.</p>` : ''}`, async (f, fermer) => {
+    $('[data-a=film]', f) && ($('[data-a=film]', f).onclick = async () => {
+      c.horsFilm = !c.horsFilm; await local.clips.ecrire(c); fermer(); rafraichir?.();
+      toast(c.horsFilm ? 'Ce clip ne sera pas dans le film (sur ce téléphone)' : 'Clip remis dans le film');
+    });
+    $('[data-a=remettre]', f) && ($('[data-a=remettre]', f).onclick = async () => {
+      await nuage.remettre(c); fermer(); rafraichir?.(); nuage.envoyerEnAttente(() => rafraichir?.());
+    });
+    $('[data-a=suppr]', f) && ($('[data-a=suppr]', f).onclick = async () => {
+      const texte = c.retire ? 'Supprimer définitivement ta vidéo d\'origine de ce téléphone ?'
+        : p.distant ? `Supprimer ce clip${moi ? '' : ` de ${esc(c.auteur)}`} pour tout le monde ?` : 'Supprimer ce clip ?';
+      if (!(await confirmer(texte))) return;
+      try { await (p.distant ? nuage.supprimer(c) : local.clips.supprimer(c.id)); fermer(); rafraichir?.(); }
+      catch (e) { toast(e.message, 4500); }
+    });
+    try {
+      const blob = c.blob || await nuage.telecharger(c);
+      $('video', f).src = URL.createObjectURL(blob);
+    } catch (e) { toast(e.message); }
+  }, 'fiche');
+}
+
 async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false }) {
   const c = {
     id: local.uuid(), projetId: p.id, debut, dureeMs, mime, taille: blob.size, auteur: prenom,
     userId: await nuage.monId(), heureApprox, blob, envoye: false, chemin: null, miniature: null,
   };
+  c.miniature = await miniature(blob); // avant l'envoi : les autres verront la vignette
   await local.clips.ecrire(c);
-  miniature(blob).then(async (m) => { if (m) { c.miniature = m; await local.clips.ecrire(c); rafraichir?.(); } });
+  rafraichir?.();
   if (p.distant) nuage.envoyerEnAttente(() => rafraichir?.());
   return c;
 }
@@ -272,33 +364,42 @@ async function importer(p, fichiers) {
     if (f.size > 50 * 1024 * 1024 && p.distant) { toast(`« ${f.name} » dépasse 50 Mo : raccourcis-le avant de l'importer.`, 5000); continue; }
     const dureeMs = await dureeFichier(f);
     if (!dureeMs) { toast(`« ${f.name} » n'est pas une vidéo lisible ici.`); continue; }
-    // L'heure du fichier est en général celle de la fin de la prise.
-    const debut = (f.lastModified || Date.now()) - dureeMs;
+    const debut = (f.lastModified || Date.now()) - dureeMs; // la date du fichier ≈ fin de la prise
     await ajouterClip(p, { blob: f, mime: f.type || 'video/mp4', debut, dureeMs, heureApprox: true });
     n++;
   }
-  if (n) toast(`${n} vidéo${n > 1 ? 's' : ''} ajoutée${n > 1 ? 's' : ''} (heure approximative ≈)`);
+  if (n) toast(`${pluriel(n, 'vidéo')} ajoutée${n > 1 ? 's' : ''} · heure approximative ≈`);
   rafraichir?.();
 }
 
-function menuProjet(p) {
+function menuProjet(p, monUid) {
+  const createur = p.distant && p.createur && p.createur === monUid;
   boite(`<h2>${esc(p.nom)}</h2>
-    <button class="bouton large secondaire" data-a="sauver">💾 Sauvegarder tous les clips</button>
-    <button class="bouton large secondaire" data-a="renommer">✏️ Renommer</button>
-    <button class="bouton large danger" data-a="suppr">${p.distant ? 'Quitter le projet' : 'Supprimer le projet'}</button>
-    <button class="bouton large discret" data-a="fermer">Fermer</button>`, (f, fermer) => {
-    $('[data-a=fermer]', f).onclick = fermer;
-    $('[data-a=renommer]', f).onclick = async () => {
+    ${p.distant ? `<div class="option-ligne">
+      <div><b>${I.ciseaux} Montage libre</b><span>${createur ? 'Tout le monde peut supprimer les clips de tout le monde, pour faire le tri ensemble.' : p.montageLibre ? 'Activé par le créateur du projet : tout le monde peut supprimer tous les clips.' : 'Désactivé : chacun ne supprime que ses clips. Seul le créateur du projet peut l\'activer.'}</span></div>
+      ${createur ? `<label class="interrupteur"><input type="checkbox" id="libre" ${p.montageLibre ? 'checked' : ''}><i></i></label>` : `<span class="etat-texte">${p.montageLibre ? 'oui' : 'non'}</span>`}
+    </div>` : ''}
+    <button class="ligne-menu" data-a="sauver">${I.sauver}<span>Sauvegarder toutes les vidéos d'origine</span></button>
+    ${!p.distant || createur ? `<button class="ligne-menu" data-a="renommer">${I.crayon}<span>Renommer</span></button>` : ''}
+    <button class="ligne-menu rouge" data-a="suppr">${p.distant ? `${I.sortir}<span>Quitter le projet</span>` : `${I.poubelle}<span>Supprimer le projet</span>`}</button>`, (f, fermer) => {
+    $('#libre', f) && ($('#libre', f).onchange = async (e) => {
+      try {
+        await nuage.reglerMontageLibre(p, e.target.checked);
+        toast(p.montageLibre ? 'Montage libre activé : tout le monde peut supprimer les clips' : 'Montage libre désactivé');
+        rafraichir?.();
+      } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+    });
+    $('[data-a=renommer]', f) && ($('[data-a=renommer]', f).onclick = async () => {
       fermer();
       const nom = await demander('Renommer', { valeur: p.nom, bouton: 'Renommer' });
       if (!nom) return;
       p.nom = nom; await local.projets.ecrire(p); rafraichir?.();
       if (p.distant && nuage.actif()) nuage.renommer(p.id, nom).catch(() => {});
-    };
+    });
     $('[data-a=sauver]', f).onclick = async () => {
       fermer();
       try {
-        const liste = await toutTelecharger(p.id);
+        const liste = (await toutTelecharger(p.id)).filter(c => c.blob);
         await partager(liste.map((c, i) => ({ blob: c.blob, nom: `${String(i + 1).padStart(3, '0')}_${c.auteur}_${new Date(c.debut).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${/mp4/.test(c.mime) ? 'mp4' : 'webm'}` })), p.nom);
       } catch (e) { toast(e.message); }
     };
@@ -315,9 +416,9 @@ function menuProjet(p) {
   });
 }
 
-// Télécharge les vidéos des autres (affiche la progression).
+// Télécharge les vidéos des autres (affiche la progression). Ne renvoie que les clips du projet.
 async function toutTelecharger(projetId, surProgres) {
-  const liste = await local.clips.duProjet(projetId);
+  const liste = (await local.clips.duProjet(projetId)).filter(c => !c.retire);
   const manque = liste.filter(c => !c.blob);
   let fait = 0;
   for (const c of manque) {
@@ -329,37 +430,31 @@ async function toutTelecharger(projetId, surProgres) {
   return liste;
 }
 
-function voirClip(c) {
-  boite(`<video class="apercu" controls autoplay playsinline></video>
-    <p class="aide">${esc(c.auteur)} · ${jourTxt(c.debut)} à ${heureTxt(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''}</p>
-    <button class="bouton large discret" data-a="fermer">Fermer</button>`, async (f, fermer) => {
-    $('[data-a=fermer]', f).onclick = fermer;
-    try {
-      const blob = c.blob || await nuage.telecharger(c);
-      $('video', f).src = URL.createObjectURL(blob);
-    } catch (e) { toast(e.message); fermer(); }
-  });
-}
-
 async function ecranCamera(id) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
   document.body.classList.add('plein');
   app.innerHTML = `<div class="camera">
     <video id="vue" playsinline muted autoplay></video>
-    <div class="haut"><a class="icone clair" href="#/p/${id}" aria-label="Terminer">✕</a>
-      <span class="compteur" id="compteur">0 clip</span>
-      <button class="icone clair" id="tourner" aria-label="Changer de caméra">⟲</button></div>
+    <div class="haut"><a class="icone verre" href="#/p/${id}" aria-label="Terminer">${I.fermer}</a>
+      <span class="compteur" id="compteur">${esc(p.nom)}</span>
+      <button class="icone verre" id="tourner" aria-label="Changer de caméra">${I.tourner}</button></div>
     <div class="bas"><div class="chrono" id="chrono"></div>
-      <button class="declencheur" id="rec" aria-label="Maintenir pour filmer"><span></span></button>
+      <div class="rangee-camera">
+        <span class="derniere" id="derniere"></span>
+        <button class="declencheur" id="rec" aria-label="Maintenir pour filmer">
+          <svg class="anneau" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg><span></span></button>
+        <a class="fini" href="#/p/${id}" id="fini" hidden>${I.coche}</a>
+      </div>
       <p class="consigne" id="consigne">Maintiens pour filmer</p></div>
     <div class="erreur" id="erreur" hidden></div></div>`;
   camera = new Camera($('#vue'));
   let n = 0, minuterie = null, bloque = false;
   try { await camera.ouvrir('environment'); }
-  catch (e) { const er = $('#erreur'); er.hidden = false; er.innerHTML = `${esc(e.message)}<br><a class="bouton" href="#/p/${id}">Retour</a>`; return; }
+  catch (e) { const er = $('#erreur'); er.hidden = false; er.innerHTML = `${I.camera}<p>${esc(e.message)}</p><a class="bouton" href="#/p/${id}">Retour</a>`; return; }
 
   const rec = $('#rec');
+  const anneau = $('.anneau circle');
   const debut = (e) => {
     e.preventDefault();
     if (bloque || camera.rec) return;
@@ -368,21 +463,26 @@ async function ecranCamera(id) {
     $('#consigne').textContent = 'Relâche pour couper';
     minuterie = setInterval(() => {
       const d = camera.duree;
-      $('#chrono').textContent = dureeTxt(d);
+      $('#chrono').textContent = dureeCourte(d);
+      anneau.style.strokeDashoffset = String(289 * (1 - Math.min(1, d / 60000)));
       if (d > 60000) fin(); // un clip = 1 min max (limite de 50 Mo par vidéo en ligne)
-    }, 200);
+    }, 100);
   };
   const fin = async () => {
     if (!camera?.rec) return;
     clearInterval(minuterie); bloque = true;
     rec.classList.remove('actif');
+    anneau.style.strokeDashoffset = '289';
     $('#consigne').textContent = 'Maintiens pour filmer';
     $('#chrono').textContent = '';
     const r = await camera.arreter();
     bloque = false;
     if (!r) return;
-    await ajouterClip(p, r);
-    n++; $('#compteur').textContent = `${n} clip${n > 1 ? 's' : ''}`;
+    const c = await ajouterClip(p, r);
+    n++;
+    $('#compteur').textContent = `${pluriel(n, 'clip')} filmé${n > 1 ? 's' : ''}`;
+    const d = $('#derniere'); d.style.backgroundImage = c.miniature ? `url(${c.miniature})` : ''; d.textContent = n; d.classList.add('vu');
+    $('#fini').hidden = false;
   };
   rec.addEventListener('pointerdown', (e) => { rec.setPointerCapture?.(e.pointerId); debut(e); });
   rec.addEventListener('pointerup', fin);
@@ -396,11 +496,12 @@ async function ecranLecture(id) {
   if (!p) return aller('/', true);
   document.body.classList.add('plein');
   app.innerHTML = `<div class="lecteur"><video id="lv" playsinline autoplay></video>
-    <div class="haut"><a class="icone clair" href="#/p/${id}" aria-label="Fermer">✕</a><span class="compteur" id="info"></span><span></span></div>
-    <div class="progres-lecture" id="barres"></div><div class="attente" id="att">Préparation…</div></div>`;
+    <div class="progres-lecture" id="barres"></div>
+    <div class="haut lecteur-haut"><span class="qui" id="info"></span><a class="icone verre" href="#/p/${id}" aria-label="Fermer">${I.fermer}</a></div>
+    <div class="attente" id="att"><span class="roue"></span><span id="att-texte">Préparation…</span></div></div>`;
   let liste;
-  try { liste = await toutTelecharger(id, (_, t) => { $('#att') && ($('#att').textContent = t); }); }
-  catch (e) { $('#att').textContent = e.message; return; }
+  try { liste = (await toutTelecharger(id, (_, t) => { $('#att-texte') && ($('#att-texte').textContent = t); })).filter(c => !c.horsFilm); }
+  catch (e) { $('#att-texte').textContent = e.message; return; }
   $('#att').remove();
   if (!liste.length) return aller('/p/' + id, true);
   $('#barres').innerHTML = liste.map(() => '<i><b></b></i>').join('');
@@ -411,70 +512,260 @@ async function ecranLecture(id) {
     i = k;
     if (i >= liste.length) { urls.forEach(URL.revokeObjectURL); return aller('/p/' + id, true); }
     const c = liste[i];
-    $('#info').innerHTML = `<b style="color:${couleur(c.auteur)}">${esc(c.auteur)}</b> · ${heureTxt(c.debut)}`;
-    app.querySelectorAll('#barres b').forEach((b, j) => b.style.width = j < i ? '100%' : '0');
+    $('#info').innerHTML = `${avatar(c.auteur)}<span><b>${esc(c.auteur)}</b><small>${heureTxt(c.debut)}</small></span>`;
+    $$('#barres b').forEach((b, j) => b.style.width = j < i ? '100%' : '0');
+    const vol = c.volume ?? 1;
+    v.muted = vol === 0; v.volume = Math.min(1, vol);
     v.src = urls[i];
+    v.onloadedmetadata = () => { if (c.coupeDebut) v.currentTime = c.coupeDebut / 1000; };
     v.play().catch(() => {});
   };
   v.onended = () => jouer(i + 1);
   v.onerror = () => jouer(i + 1);
-  v.ontimeupdate = () => { const b = app.querySelectorAll('#barres b')[i]; if (b && v.duration) b.style.width = `${v.currentTime / v.duration * 100}%`; };
+  v.ontimeupdate = () => {
+    const c = liste[i]; if (!c) return;
+    const d = (c.coupeDebut || 0) / 1000, f = (c.coupeFin ?? c.dureeMs) / 1000;
+    const b = $$('#barres b')[i]; if (b) b.style.width = `${Math.min(100, Math.max(0, (v.currentTime - d) / Math.max(0.1, f - d) * 100))}%`;
+    if (c.coupeFin != null && v.currentTime >= f) jouer(i + 1);
+  };
   v.onclick = (e) => { if (e.clientX < innerWidth / 3) jouer(Math.max(0, i - 1)); else jouer(i + 1); };
   jouer(0);
 }
 
+
+// ---------- montage avancé ----------
+const VOLUMES = [{ v: 0, n: 'Muet' }, { v: 0.35, n: 'Faible' }, { v: 1, n: 'Normal' }, { v: 1.6, n: 'Fort' }];
+const dureeEff = (c) => Math.max(0, (c.coupeFin ?? c.dureeMs) - (c.coupeDebut || 0));
+const volNom = (v) => (VOLUMES.reduce((a, b) => Math.abs(b.v - (v ?? 1)) < Math.abs(a.v - (v ?? 1)) ? b : a)).n;
+const mixageDefaut = { mode: 'melange', volume: 0.3 };
+
+function blocMusique(musique, mixage) {
+  return `<div class="carte-musique">
+      <span class="rond">${I.musique}</span>
+      <div class="musique-texte"><b class="m-nom">${musique ? esc(musique.nom) : 'Aucune musique'}</b><small>${musique ? 'Gardée sur ce téléphone pour ce projet' : 'Un fichier MP3, M4A… de ton téléphone'}</small></div>
+      <label class="bouton petit secondaire">${musique ? 'Changer' : 'Choisir'}<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="m-fichier" hidden></label>
+      ${musique ? `<button class="icone petit m-retirer" aria-label="Retirer la musique">${I.fermer}</button>` : ''}
+    </div>
+    <div class="m-reglages" ${musique ? '' : 'hidden'}>
+      <div class="segments" data-nom="mode">
+        <button data-v="melange" class="${mixage.mode !== 'remplacer' ? 'actif' : ''}">Sous les voix<small>on entend aussi les vidéos</small></button>
+        <button data-v="remplacer" class="${mixage.mode === 'remplacer' ? 'actif' : ''}">Musique seule<small>coupe le son des vidéos</small></button></div>
+      <label class="curseur"><span>Volume de la musique</span><input type="range" min="5" max="100" step="5" value="${Math.round(mixage.volume * 100)}" class="m-volume"><b class="m-volume-val">${Math.round(mixage.volume * 100)} %</b></label>
+    </div>`;
+}
+
+// Branche les contrôles de musique d'un conteneur ; surChangement(musique, mixage) à chaque modif.
+function brancherMusique(el, p, etat, surChangement) {
+  const maj = () => surChangement?.(etat.musique, etat.mixage);
+  const redessiner = () => {
+    el.querySelector('.bloc-musique').innerHTML = blocMusique(etat.musique, etat.mixage);
+    brancherMusique(el, p, etat, surChangement);
+  };
+  $('.m-fichier', el).onchange = async (e) => {
+    const fi = e.target.files[0]; if (!fi) return;
+    etat.musique = { blob: fi, nom: fi.name };
+    await local.reglages.ecrire('musique:' + p.id, etat.musique);
+    redessiner(); maj();
+  };
+  $('.m-retirer', el) && ($('.m-retirer', el).onclick = async () => {
+    etat.musique = null; await local.reglages.ecrire('musique:' + p.id, null); redessiner(); maj();
+  });
+  const seg = $('.bloc-musique .segments', el);
+  seg && seg.addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('button', seg).forEach(x => x.classList.toggle('actif', x === b));
+    etat.mixage.mode = b.dataset.v; await local.reglages.ecrire('mixage:' + p.id, etat.mixage); maj();
+  });
+  const vol = $('.m-volume', el);
+  vol && (vol.oninput = async () => {
+    etat.mixage.volume = vol.value / 100; $('.m-volume-val', el).textContent = `${vol.value} %`;
+    await local.reglages.ecrire('mixage:' + p.id, etat.mixage); maj();
+  });
+}
+
+async function ecranMontage(id) {
+  const p = await local.projets.lire(id);
+  if (!p) return aller('/', true);
+  const clips = (await local.clips.duProjet(id)).filter(c => !c.retire);
+  if (!clips.length) return aller('/p/' + id, true);
+  const etat = { musique: await local.reglages.lire('musique:' + id, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + id, {})) } };
+  let choisi = null;
+
+  const resume = () => {
+    const dans = clips.filter(c => !c.horsFilm);
+    $('#resume-montage').innerHTML = `<b>${pluriel(dans.length, 'clip')}</b> · ${dureeTxt(dans.reduce((s, c) => s + dureeEff(c), 0))} de film${etat.musique ? ` · ${I.musique}` : ''}`;
+  };
+  const carte = (c) => `<article class="clip-montage ${c.horsFilm ? 'hors' : ''} ${choisi === c.id ? 'choisi' : ''}" data-id="${c.id}">
+      <button class="cm-image" ${fondImage(c.miniature)} aria-label="Aperçu">${c.miniature ? '' : I.film}<span class="cm-lire">${I.lecture}</span></button>
+      <div class="cm-corps">
+        <div class="cm-tete">${avatar(c.auteur, 'mini')}<b>${esc(c.auteur)}</b><span>${heureTxt(c.debut)} · <em class="cm-duree">${dixiemes(dureeEff(c))}</em></span>
+          <label class="interrupteur petit" title="Dans le film"><input type="checkbox" class="cm-dans" ${c.horsFilm ? '' : 'checked'}><i></i></label></div>
+        <div class="segments mini cm-volume">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
+        <div class="coupe" style="--d:${c.dureeMs}">
+          <div class="coupe-piste"><i class="coupe-garde"></i></div>
+          <input type="range" class="coupe-debut" min="0" max="${Math.round(c.dureeMs)}" step="100" value="${Math.round(c.coupeDebut || 0)}" aria-label="Début">
+          <input type="range" class="coupe-fin" min="0" max="${Math.round(c.dureeMs)}" step="100" value="${Math.round(c.coupeFin ?? c.dureeMs)}" aria-label="Fin">
+        </div>
+        <div class="coupe-legende"><span class="cd">${dixiemes(c.coupeDebut || 0)}</span><span>${I.ciseaux} couper</span><span class="cf">${dixiemes(c.coupeFin ?? c.dureeMs)}</span></div>
+      </div></article>`;
+
+  app.innerHTML = `<header class="barre"><a class="icone" href="#/p/${id}" aria-label="Retour">${I.retour}</a>
+      <div class="titre">Montage<small>${esc(p.nom)}</small></div>
+      <button class="bouton petit" id="creer">${I.film} Film</button></header>
+    <main class="montage">
+      <div class="apercu-montage"><video id="mv" playsinline></video><div class="mv-info" id="mv-info">Touche une vignette pour l'aperçu</div></div>
+      <div class="resume-montage" id="resume-montage"></div>
+      <div class="tous">
+        <span>Tous les clips :</span>
+        <button class="puce" data-tous="son">Son normal</button>
+        <button class="puce" data-tous="muet">Muets</button>
+        <button class="puce" data-tous="garder">Tout garder</button>
+        <button class="puce" data-tous="couper">Sans coupe</button>
+      </div>
+      <h2 class="section">${I.musique} Musique</h2>
+      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
+      <h2 class="section">Clips <small>dans l'ordre de prise</small></h2>
+      <div class="liste-montage">${clips.map(carte).join('')}</div>
+      <p class="aide petit">Ces réglages sont gardés sur ce téléphone : chacun peut faire son propre film avec les mêmes clips.</p>
+    </main>`;
+  resume();
+  brancherMusique(app, p, etat, resume);
+
+  const v = $('#mv');
+  let finApercu = null;
+  v.ontimeupdate = () => { if (finApercu != null && v.currentTime >= finApercu) { v.pause(); finApercu = null; } };
+  const apercu = async (c, depuis = 'debut') => {
+    choisi = c.id;
+    $$('.clip-montage').forEach(el => el.classList.toggle('choisi', el.dataset.id === c.id));
+    $('#mv-info').innerHTML = `${avatar(c.auteur, 'mini')} ${esc(c.auteur)} · ${heureTxt(c.debut)} · son ${volNom(c.volume).toLowerCase()}`;
+    try {
+      const blob = c.blob || await nuage.telecharger(c);
+      if (v.dataset.id !== c.id) { v.src = URL.createObjectURL(blob); v.dataset.id = c.id; await new Promise(r => { v.onloadedmetadata = r; setTimeout(r, 1500); }); }
+      const vol = c.volume ?? 1;
+      v.muted = vol === 0; v.volume = Math.min(1, vol);
+      const d = (c.coupeDebut || 0) / 1000, fi = (c.coupeFin ?? c.dureeMs) / 1000;
+      v.currentTime = depuis === 'fin' ? Math.max(d, fi - 1) : d;
+      finApercu = fi;
+      v.play().catch(() => {});
+    } catch (e) { toast(e.message); }
+  };
+
+  const enregistrer = (c) => local.clips.ecrire(c);
+  $$('.clip-montage').forEach(el => {
+    const c = clips.find(x => x.id === el.dataset.id);
+    $('.cm-image', el).onclick = () => apercu(c);
+    $('.cm-dans', el).onchange = (e) => { c.horsFilm = !e.target.checked; el.classList.toggle('hors', c.horsFilm); enregistrer(c); resume(); };
+    $('.cm-volume', el).addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      $$('button', e.currentTarget).forEach(x => x.classList.toggle('actif', x === b));
+      c.volume = Number(b.dataset.v); enregistrer(c);
+      if (choisi === c.id) { v.muted = c.volume === 0; v.volume = Math.min(1, c.volume); }
+    });
+    const deb = $('.coupe-debut', el), fin = $('.coupe-fin', el), garde = $('.coupe-garde', el);
+    const peindre = () => {
+      const a = Number(deb.value), b = Number(fin.value), D = c.dureeMs || 1;
+      garde.style.left = `${a / D * 100}%`; garde.style.right = `${100 - b / D * 100}%`;
+      $('.cd', el).textContent = dixiemes(a); $('.cf', el).textContent = dixiemes(b);
+      $('.cm-duree', el).textContent = dixiemes(b - a);
+    };
+    const changer = (quoi) => {
+      let a = Number(deb.value), b = Number(fin.value);
+      if (b - a < 300) { if (quoi === 'debut') a = b - 300; else b = a + 300; }
+      a = Math.max(0, a); b = Math.min(c.dureeMs, b);
+      deb.value = a; fin.value = b;
+      c.coupeDebut = a > 50 ? a : 0;
+      c.coupeFin = b < c.dureeMs - 50 ? b : null;
+      peindre(); resume();
+    };
+    deb.oninput = () => changer('debut');
+    fin.oninput = () => changer('fin');
+    deb.onchange = () => { enregistrer(c); apercu(c, 'debut'); };
+    fin.onchange = () => { enregistrer(c); apercu(c, 'fin'); };
+    peindre();
+  });
+  $$('[data-tous]').forEach(b => b.onclick = async () => {
+    for (const c of clips) {
+      if (b.dataset.tous === 'son') c.volume = 1;
+      if (b.dataset.tous === 'muet') c.volume = 0;
+      if (b.dataset.tous === 'garder') c.horsFilm = false;
+      if (b.dataset.tous === 'couper') { c.coupeDebut = 0; c.coupeFin = null; }
+      await enregistrer(c);
+    }
+    ecranMontage(id);
+  });
+  $('#creer').onclick = () => creerFilm(p);
+}
+
 async function creerFilm(p) {
-  let fermer;
+  const tous = (await local.clips.duProjet(p.id)).filter(c => !c.retire);
+  const dansFilm = tous.filter(c => !c.horsFilm);
+  if (!dansFilm.length) return toast('Aucun clip dans le film.');
+  const etat = { musique: await local.reglages.lire('musique:' + p.id, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + p.id, {})) } };
+  const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null).length;
   const choix = await new Promise((ok) => {
-    fermer = boite(`<h2>Créer le film</h2>
-      <p class="aide">Tous les clips, dans l'ordre où ils ont été pris, collés en une seule vidéo.</p>
-      <div class="choix"><label><input type="radio" name="f" value="vertical" checked> Vertical (téléphone)</label>
-      <label><input type="radio" name="f" value="horizontal"> Horizontal (télé)</label></div>
-      <div class="choix"><label><input type="radio" name="q" value="normale" checked> Qualité HD</label>
-      <label><input type="radio" name="q" value="rapide"> Plus rapide</label></div>
-      <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button><button class="bouton" data-a="oui">Créer</button></div>`, (f, fe) => {
+    boite(`<h2>Créer le film</h2>
+      <p class="aide">${pluriel(dansFilm.length, 'clip')}, dans l'ordre où ils ont été pris · ${dureeTxt(dansFilm.reduce((s, c) => s + dureeEff(c), 0))}${tous.length > dansFilm.length ? ` · ${tous.length - dansFilm.length} mis de côté` : ''}${reglages ? ` · ${pluriel(reglages, 'clip')} retouché${reglages > 1 ? 's' : ''}` : ''}</p>
+      <a class="lien-montage" href="#/p/${p.id}/montage">${I.ciseaux}<span><b>Montage avancé</b><small>son de chaque clip, coupes, clips à garder</small></span>${I.retour}</a>
+      <div class="etiquette">Format</div>
+      <div class="segments" data-nom="format">
+        <button data-v="vertical" class="actif"><span class="forme v"></span>Vertical<small>téléphone, stories</small></button>
+        <button data-v="horizontal"><span class="forme h"></span>Horizontal<small>télé, ordinateur</small></button></div>
+      <div class="etiquette">Qualité</div>
+      <div class="segments" data-nom="qualite">
+        <button data-v="normale" class="actif">HD<small>plus beau</small></button>
+        <button data-v="rapide">Rapide<small>plus léger</small></button></div>
+      <div class="etiquette">Musique</div>
+      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
+      <p class="aide petit">Spotify, Deezer et Apple Music ne laissent pas utiliser leurs morceaux dans une vidéo : prends un fichier audio téléchargé (par exemple de la musique libre de droits).</p>
+      <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button><button class="bouton" data-a="oui">${I.film} Créer</button></div>`, (f, fe) => {
+      $$('.segments[data-nom=format], .segments[data-nom=qualite]', f).forEach(s => s.addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        $$('button', s).forEach(x => x.classList.toggle('actif', x === b));
+      }));
+      brancherMusique(f, p, etat);
+      const val = (nom) => $(`.segments[data-nom=${nom}] .actif`, f).dataset.v;
+      $('.lien-montage', f).onclick = () => { fe(); ok(null); };
       $('[data-a=non]', f).onclick = () => { fe(); ok(null); };
-      $('[data-a=oui]', f).onclick = () => ok({ format: $('[name=f]:checked', f).value, qualite: $('[name=q]:checked', f).value });
+      $('[data-a=oui]', f).onclick = () => { fe(); ok({ format: val('format'), qualite: val('qualite') }); };
     });
   });
   if (!choix) return;
-  fermer();
   let barre, texte;
-  const fermerProgres = boite(`<h2>Montage en cours</h2><div class="jauge"><b></b></div><p class="aide" id="etape">…</p>
-    <p class="aide">Garde l'appli ouverte, ça peut prendre quelques minutes.</p>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
+  const fermerProgres = boite(`<div class="montage-encours"><span class="roue grande"></span><h2>Montage en cours</h2>
+    <div class="jauge"><b></b></div><p class="aide" id="etape">…</p>
+    <p class="aide petit">Garde l'appli ouverte, ça peut prendre quelques minutes.</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
   const progres = (x, t) => { barre.style.width = `${Math.round(x * 100)}%`; texte.textContent = `${t} — ${Math.round(x * 100)} %`; };
   try {
-    const liste = await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t));
+    const liste = (await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t))).filter(c => !c.horsFilm);
     const { monter } = await import('./montage.js');
-    const film = await monter(liste, { ...choix, progres: (x, t) => progres(0.1 + x * 0.9, t) });
+    const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, progres: (x, t) => progres(0.1 + x * 0.9, t) });
     fermerProgres();
     const nom = `${p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film'}.mp4`;
     garderDansDocuments(film, nom);
-    boite(`<h2>Le film est prêt 🎉</h2><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video>
-      <p class="aide">${tailleTxt(film.size)}</p>
-      <button class="bouton large" data-a="partager">Enregistrer / envoyer</button>
-      <button class="bouton large discret" data-a="fermer">Fermer</button>`, (f, fe) => {
-      $('[data-a=fermer]', f).onclick = fe;
+    boite(`<h2>Le film est prêt</h2><div class="apercu-cadre"><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video></div>
+      <p class="aide">${esc(nom)} · ${tailleTxt(film.size)}</p>
+      <button class="bouton large" data-a="partager">${I.partager} Enregistrer / envoyer</button>`, (f) => {
       $('[data-a=partager]', f).onclick = () => partager([{ blob: film, nom }], p.nom).catch(e => toast(e.message));
-    });
+    }, 'fiche');
   } catch (e) { fermerProgres(); toast('Montage impossible : ' + e.message, 6000); console.error(e); }
 }
 
 async function ecranReglages() {
   const conf = await nuage.configuration();
-  app.innerHTML = `<header class="barre"><a class="icone" href="#/" aria-label="Retour">‹</a><div class="titre">Réglages</div><span></span></header>
-    <main>
-      <label class="etiquette">Ton prénom (affiché sur tes clips)</label>
+  app.innerHTML = `<header class="barre"><a class="icone" href="#/" aria-label="Retour">${I.retour}</a><div class="titre">Réglages</div><span class="icone"></span></header>
+    <main class="reglages">
+      <label class="etiquette" for="prenom">Ton prénom (affiché sur tes clips)</label>
       <input class="champ" id="prenom" value="${esc(prenom)}" maxlength="40">
-      <h3>Partage en ligne</h3>
-      <p class="aide">État : <b>${nuage.actif() ? 'connecté ✅' : 'désactivé'}</b></p>
-      ${conf.integree ? '<p class="aide">Le serveur de partage est déjà intégré à l\'appli.</p>' : `
+      <h2 class="section">Partage en ligne</h2>
+      <div class="option-ligne"><div><b>${nuage.actif() ? `${I.nuage} Connecté` : 'Désactivé'}</b>
+        <span>${conf.integree ? 'Le serveur de partage est intégré à l\'appli.' : 'Saisis l\'adresse et la clé publique de ton projet Supabase.'}</span></div></div>
+      ${conf.integree ? '' : `
       <label class="etiquette">Adresse Supabase (Project URL)</label>
       <input class="champ" id="url" value="${esc(conf.url)}" placeholder="https://xxxx.supabase.co">
       <label class="etiquette">Clé publique (anon / publishable)</label>
-      <input class="champ" id="cle" value="${esc(conf.cle)}" placeholder="eyJ… ou sb_publishable_…">`}
+      <input class="champ" id="cle" value="${esc(conf.cle)}" placeholder="sb_publishable_…">`}
       <button class="bouton large" id="enregistrer">Enregistrer</button>
-      <p class="aide petit">Les vidéos restent aussi sur ce téléphone. Pense à « Sauvegarder tous les clips » de temps en temps : l'offre gratuite en ligne est limitée à 1 Go.</p>
+      <p class="aide petit">Les vidéos restent aussi sur ce téléphone. Pense à « Sauvegarder toutes les vidéos d'origine » (menu ⋯ d'un projet) de temps en temps : l'espace en ligne gratuit est limité à 1 Go.</p>
     </main>`;
   $('#enregistrer').onclick = async () => {
     const v = $('#prenom').value.trim();

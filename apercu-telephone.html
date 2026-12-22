@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Aperçu téléphone</title>
+<style>
+  body { margin: 0; background: #444; display: flex; gap: 18px; padding: 18px; align-items: flex-start; }
+  iframe { width: 375px; height: 780px; border: 0; border-radius: 28px; background: #000; flex: none; }
+</style></head>
+<body>
+<script>
+  // Outil de développement : ?r=/,/p/ID,... affiche ces écrans côte à côte à taille de téléphone.
+  const routes = (new URLSearchParams(location.search).get('r') || '/').split(',');
+  for (const r of routes) { const f = document.createElement('iframe'); f.src = './index.html#' + r; document.body.appendChild(f); }
+</script>
+</body></html>
