@@ -1,4 +1,4 @@
-import '@fontsource-variable/bricolage-grotesque';
+import '@fontsource-variable/nunito';
 import './style.css';
 import * as local from './stockage.js';
 import * as nuage from './nuage.js';
@@ -7,11 +7,12 @@ import { partager, garderDansDocuments, natif as estNatif } from './fichiers.js'
 import { I } from './icones.js';
 
 const app = document.getElementById('app');
-const COULEURS = ['#ff7a59', '#4cc3ff', '#ffc94d', '#7ee08a', '#c99bff', '#ff86c1', '#52e3d3', '#ffa24c'];
+const COULEURS = ['#f4b6a6', '#a9c8f0', '#f5d48f', '#b5dfc4', '#cdb9f0', '#f3b8d3', '#9fe0d6', '#f7c59a'];
 let prenom = '';
 let camera = null;
 let rafraichir = null; // re-dessine l'écran courant
 let sonde = null;      // minuterie de l'écran projet
+let nettoyer = null;   // arrête l'écran courant (lecture, sons…) quand on le quitte
 
 // ---------- outils ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -122,6 +123,7 @@ window.addEventListener('hashchange', router);
 
 async function router() {
   clearInterval(sonde); sonde = null; rafraichir = null;
+  try { nettoyer?.(); } catch (_) {} nettoyer = null;
   if (camera && !location.hash.endsWith('/camera')) { camera.fermer(); camera = null; }
   document.body.classList.remove('plein');
   const r = location.hash.replace(/^#/, '') || '/';
@@ -177,8 +179,7 @@ async function ecranAccueil() {
       </div>
       ${infos.length ? `<h2 class="section">Projets</h2><div class="liste-projets">${infos.map(({ p, n, duree, images, dernier }) => `
         <a class="carte-projet" href="#/p/${p.id}">
-          ${mosaique(images)}
-          <div class="voile"></div>
+          <div class="carte-image">${mosaique(images)}</div>
           <div class="carte-infos">
             <b>${esc(p.nom)}</b>
             <span>${pluriel(n, 'clip')} · ${dureeTxt(duree)}${dernier ? ` · ${esc(jourTxt(dernier))}` : ''}</span>
@@ -252,10 +253,9 @@ async function ecranProjet(id) {
 
     app.innerHTML = `<div class="projet">
       <header class="couverture">
-        ${mosaique(liste.slice(-4).map(c => c.miniature), 'mosaique fond-couv')}
-        <div class="voile"></div>
+        <div class="couv-image">${mosaique(liste.slice(-4).map(c => c.miniature), 'mosaique fond-couv')}
         <div class="barre transparente"><a class="icone verre" href="#/" aria-label="Retour">${I.retour}</a>
-          <button class="icone verre" id="menu" aria-label="Options">${I.plus3}</button></div>
+          <button class="icone verre" id="menu" aria-label="Options">${I.plus3}</button></div></div>
         <div class="couv-texte">
           <h1>${esc(p.nom)}</h1>
           <p>${pluriel(dansFilm.length, 'clip')} · ${dureeTxt(total)} de film${taille ? ` · ${tailleTxt(taille)}` : ''}</p>
@@ -554,7 +554,7 @@ function blocMusique(musique, mixage) {
     <div class="m-reglages" ${musique ? '' : 'hidden'}>
       <div class="segments" data-nom="mode">
         <button data-v="melange" class="${mixage.mode !== 'remplacer' ? 'actif' : ''}">Sous les voix<small>on entend aussi les vidéos</small></button>
-        <button data-v="remplacer" class="${mixage.mode === 'remplacer' ? 'actif' : ''}">Musique seule<small>coupe le son des vidéos</small></button></div>
+        <button data-v="remplacer" class="${mixage.mode === 'remplacer' ? 'actif' : ''}">Musique seule<small>le son des vidéos s'efface</small></button></div>
       <label class="curseur"><span>Volume de la musique</span><input type="range" min="5" max="100" step="5" value="${Math.round(mixage.volume * 100)}" class="m-volume"><b class="m-volume-val">${Math.round(mixage.volume * 100)} %</b></label>
     </div>`;
 }
@@ -620,14 +620,7 @@ const ordrePerso = (liste) => liste.some((c, i) => i > 0 && c.debut < liste[i - 
 const typeRaccord = (trans, a, b) => trans.raccords?.[cleRaccord(a, b)] || trans.type;
 const avecTransitions = (liste, trans) => liste.map((c, i) => ({ ...c, transition: liste[i + 1] ? typeRaccord(trans, c, liste[i + 1]) : 'aucune' }));
 // Durée du film : chaque transition fait se chevaucher deux clips.
-function dureeFilm(liste, trans) {
-  let ms = liste.reduce((s, c) => s + dureeEff(c), 0);
-  for (let i = 0; i + 1 < liste.length; i++) {
-    if (typeRaccord(trans, liste[i], liste[i + 1]) === 'aucune') continue;
-    ms -= Math.min(trans.duree * 1000, dureeEff(liste[i]) / 3, dureeEff(liste[i + 1]) / 3);
-  }
-  return Math.max(0, ms);
-}
+function dureeFilm(liste, trans) { return chronologie(liste, trans).total * 1000; }
 
 // Choix d'une transition (feuille) ; renvoie le type, 'defaut' ou null si annulé.
 function choisirTransition(titre, actuel, defaut) {
@@ -643,6 +636,109 @@ function choisirTransition(titre, actuel, defaut) {
   });
 }
 
+// ---------- frise du film (partagée par l'éditeur et « Créer le film ») ----------
+// Chaque clip commence au temps « debut » du film ; T = chevauchement avec le suivant (transition).
+function chronologie(liste, trans) {
+  const morceaux = []; let s = 0;
+  liste.forEach((c, i) => {
+    const D = dureeEff(c) / 1000, z = liste[i + 1];
+    const type = z ? typeRaccord(trans, c, z) : null;
+    const T = z && type !== 'aucune' ? Math.min(trans.duree, D / 3, dureeEff(z) / 3000) : 0;
+    morceaux.push({ c, i, debut: s, duree: D, T, type });
+    s += D - T;
+  });
+  const der = morceaux[morceaux.length - 1];
+  return { morceaux, total: der ? der.debut + der.duree : 0 };
+}
+
+// Passages de musique tels qu'ils seront joués (secondes du film ; depuis = position dans la chanson).
+// fin null = jusqu'à la fin du film ; suite = la chanson reprend là où le passage d'avant l'a laissée.
+const passageDefaut = (total) => ({ debut: 0, fin: null, depuis: 0, fondEntree: 0.4, fondSortie: Math.min(2.5, total / 3) });
+function passagesEffectifs(mixage, total) {
+  const src = mixage.passages ?? [passageDefaut(total)];
+  const res = []; let finChanson = 0;
+  src.map((x, k) => ({ ...x, k })).sort((a, b) => a.debut - b.debut).forEach(x => {
+    const debut = Math.max(0, Math.min(x.debut, total)), fin = x.fin == null ? total : Math.min(x.fin, total);
+    if (fin - debut < 0.2) return;
+    const depuis = x.suite ? finChanson : Math.max(0, x.depuis || 0);
+    let fe = Math.max(0, x.fondEntree || 0), fs = Math.max(0, x.fondSortie || 0);
+    if (fe + fs > fin - debut) { const r = (fin - debut) / (fe + fs); fe *= r; fs *= r; }
+    res.push({ k: x.k, debut, fin, depuis, fondEntree: fe, fondSortie: fs, suite: !!x.suite });
+    finChanson = depuis + (fin - debut);
+  });
+  return res;
+}
+const gainPassage = (x, t) => Math.max(0, Math.min(1, x.fondEntree > 0.01 ? (t - x.debut) / x.fondEntree : 1, x.fondSortie > 0.01 ? (x.fin - t) / x.fondSortie : 1));
+const AU_HASARD = ['fondu', 'noir', 'glisser', 'balayage', 'cercle', 'zoom'];
+function effetVisible(type, a, b) { // même tirage que le moteur de montage
+  if (type !== 'hasard') return type || 'aucune';
+  let h = 0; for (const ch of `${a.id}>${b.id}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return AU_HASARD[Math.abs(h) % AU_HASARD.length];
+}
+const tempsTxt = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')},${Math.floor((s * 10) % 10)}`; };
+
+// Liste que l'on réordonne au doigt par une poignée.
+function rendreTriable(liste, selLigne, selPoignee, surFin) {
+  liste.addEventListener('pointerdown', (e) => {
+    const poi = e.target.closest(selPoignee); if (!poi) return;
+    const el = poi.closest(selLigne); e.preventDefault();
+    el.classList.add('glisse');
+    let dernierY = e.clientY, decal = 0;
+    const bouge = (ev) => {
+      decal += ev.clientY - dernierY; dernierY = ev.clientY;
+      el.style.transform = `translateY(${decal}px)`;
+      const autres = [...liste.querySelectorAll(selLigne)].filter(x => x !== el);
+      const r = el.getBoundingClientRect(), milieu = r.top + r.height / 2;
+      const apres = autres.find(x => { const q = x.getBoundingClientRect(); return milieu < q.top + q.height / 2; }) || null;
+      if (apres !== el.nextElementSibling) {
+        const avant = el.getBoundingClientRect().top;
+        liste.insertBefore(el, apres);
+        decal -= el.getBoundingClientRect().top - avant;
+        el.style.transform = `translateY(${decal}px)`;
+      }
+    };
+    const fin = () => {
+      removeEventListener('pointermove', bouge); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
+      el.classList.remove('glisse'); el.style.transform = '';
+      surFin([...liste.querySelectorAll(selLigne)].map(x => x.dataset.id));
+    };
+    addEventListener('pointermove', bouge); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+  });
+}
+
+// Images d'un clip pour la pellicule de coupe (gardées en mémoire le temps de l'écran).
+async function imagesClip(c, url, n = 8) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+  await new Promise(r => { v.onloadeddata = r; v.onerror = r; setTimeout(r, 3000); });
+  const D = (c.dureeMs || 1000) / 1000, res = [];
+  const cv = document.createElement('canvas');
+  for (let k = 0; k < n; k++) {
+    await new Promise(r => { v.onseeked = r; v.currentTime = Math.min(D - 0.05, (k + 0.5) / n * D); setTimeout(r, 1500); });
+    try {
+      const ratio = v.videoWidth / v.videoHeight || 0.75;
+      cv.height = 72; cv.width = Math.round(72 * ratio);
+      cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+      res.push(cv.toDataURL('image/jpeg', 0.6));
+    } catch (_) { res.push(c.miniature || ''); }
+  }
+  v.removeAttribute('src'); v.load();
+  return res;
+}
+
+// Forme d'onde de la musique (un pic toutes les 0,05 s).
+async function ondeMusique(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  try {
+    const buf = await ac.decodeAudioData(await blob.arrayBuffer());
+    const d = buf.getChannelData(0), pas = Math.round(buf.sampleRate * 0.05), pics = new Float32Array(Math.ceil(d.length / pas));
+    for (let k = 0; k < pics.length; k++) { let m = 0; for (let j = k * pas, e = Math.min(d.length, j + pas); j < e; j += 8) m = Math.max(m, Math.abs(d[j])); pics[k] = m; }
+    return { pics, duree: buf.duration };
+  } finally { ac.close?.(); }
+}
+
+// ---------- éditeur de montage : aperçu en haut, frise des clips et de la musique, réglages en bas ----------
 async function ecranMontage(id) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
@@ -651,210 +747,543 @@ async function ecranMontage(id) {
   if (!clips.length) return aller('/p/' + id, true);
   const trans = r.trans;
   const etat = { musique: await local.reglages.lire('musique:' + id, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + id, {})) } };
-  let choisi = null;
+  const E = { t: 0, lecture: false, sel: null, pps: 40, chrono: null, urls: new Map(), images: new Map(), onde: null };
+  const film = () => clips.filter(c => !c.horsFilm);
   const garderTrans = () => local.reglages.ecrire('transitions:' + id, trans);
   const garderOrdre = () => local.reglages.ecrire('ordre:' + id, clips.map(c => c.id));
+  const garderMixage = () => local.reglages.ecrire('mixage:' + id, etat.mixage);
+  const cd = (c) => (c.coupeDebut || 0) / 1000;
 
-  const resume = () => {
-    const dans = clips.filter(c => !c.horsFilm);
-    $('#resume-montage').innerHTML = `<b>${pluriel(dans.length, 'clip')}</b> · ${dureeTxt(dureeFilm(dans, trans))} de film${etat.musique ? ` · ${I.musique}` : ''}`;
-  };
-  const carte = (c, i) => `<article class="clip-montage ${c.horsFilm ? 'hors' : ''} ${choisi === c.id ? 'choisi' : ''}" data-id="${c.id}">
-      <div class="cm-deplacer">
-        <button class="icone mini cm-monter" aria-label="Monter" ${i === 0 ? 'disabled' : ''}>${I.haut}</button>
-        <span class="cm-poignee" aria-label="Glisser pour déplacer">${I.poignee}</span>
-        <button class="icone mini cm-descendre" aria-label="Descendre" ${i === clips.length - 1 ? 'disabled' : ''}>${I.bas}</button>
-      </div>
-      <button class="cm-image" ${fondImage(c.miniature)} aria-label="Aperçu">${c.miniature ? '' : I.film}<span class="cm-lire">${I.lecture}</span><span class="cm-num">${i + 1}</span></button>
-      <div class="cm-corps">
-        <div class="cm-tete">${avatar(c.auteur, 'mini')}<b>${esc(c.auteur)}</b><span>${heureTxt(c.debut)} · <em class="cm-duree">${dixiemes(dureeEff(c))}</em></span>
-          <label class="interrupteur petit" title="Dans le film"><input type="checkbox" class="cm-dans" ${c.horsFilm ? '' : 'checked'}><i></i></label></div>
-        <div class="segments mini cm-volume">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
-        <div class="coupe" style="--d:${c.dureeMs}">
-          <div class="coupe-piste"><i class="coupe-garde"></i></div>
-          <input type="range" class="coupe-debut" min="0" max="${Math.round(c.dureeMs)}" step="100" value="${Math.round(c.coupeDebut || 0)}" aria-label="Début">
-          <input type="range" class="coupe-fin" min="0" max="${Math.round(c.dureeMs)}" step="100" value="${Math.round(c.coupeFin ?? c.dureeMs)}" aria-label="Fin">
-        </div>
-        <div class="coupe-legende"><span class="cd">${dixiemes(c.coupeDebut || 0)}</span><span>${I.ciseaux} couper</span><span class="cf">${dixiemes(c.coupeFin ?? c.dureeMs)}</span></div>
-      </div></article>`;
-  const raccord = (a, b) => {
-    const t = typeRaccord(trans, a, b), perso = !!trans.raccords[cleRaccord(a, b)];
-    return `<button class="raccord ${perso ? 'perso' : ''} ${t === 'aucune' ? 'sans' : ''}" data-a="${a.id}" data-b="${b.id}">
-      <i></i><span>${I.transition} ${NOMS_TRANSITIONS[t]}</span><i></i></button>`;
-  };
-  const blocTransitions = () => `
-      <div class="choix-transitions">${Object.entries(NOMS_TRANSITIONS).map(([k, n]) =>
-        `<button class="vignette-transition ${k === trans.type ? 'actif' : ''}" data-t="${k}"><i class="tr-${k}"></i>${n}</button>`).join('')}</div>
-      <div class="segments" id="duree-trans" ${trans.type === 'aucune' && !Object.keys(trans.raccords).length ? 'hidden' : ''}>${DUREES_TRANSITION.map(x =>
-        `<button data-v="${x.v}" class="${Math.abs(trans.duree - x.v) < 0.01 ? 'actif' : ''}">${x.n}<small>${String(x.v).replace('.', ',')} s</small></button>`).join('')}</div>`;
-
-  app.innerHTML = `<header class="barre"><a class="icone" href="#/p/${id}" aria-label="Retour">${I.retour}</a>
-      <div class="titre">Montage<small>${esc(p.nom)}</small></div>
+  document.body.classList.add('editeur');
+  app.innerHTML = `<div class="ed">
+    <header class="barre ed-barre"><a class="icone" href="#/p/${id}" aria-label="Retour">${I.retour}</a>
+      <div class="titre">Montage<small id="ed-resume"></small></div>
       <button class="bouton petit" id="creer">${I.film} Film</button></header>
-    <main class="montage">
-      <div class="apercu-montage"><video id="mv" playsinline></video><div class="mv-info" id="mv-info">Touche une vignette pour l'aperçu</div></div>
-      <div class="resume-montage" id="resume-montage"></div>
-      <div class="tous">
-        <span>Tous les clips :</span>
-        <button class="puce" data-tous="son">Son normal</button>
-        <button class="puce" data-tous="muet">Muets</button>
-        <button class="puce" data-tous="garder">Tout garder</button>
-        <button class="puce" data-tous="couper">Sans coupe</button>
-      </div>
-      <h2 class="section">${I.transition} Transitions <small>entre les clips</small></h2>
-      <div id="bloc-transitions">${blocTransitions()}</div>
-      <h2 class="section">${I.musique} Musique</h2>
-      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
-      <div class="entete-clips"><h2 class="section">Clips <small id="type-ordre"></small></h2>
-        <button class="puce" id="ordre-prise" hidden>${I.remettre} Ordre de prise</button></div>
-      <div class="liste-montage" id="liste"></div>
-      <p class="aide petit">Glisse un clip par sa poignée (ou avec les flèches) pour changer l'ordre ; touche un raccord pour choisir sa transition. Ces réglages sont gardés sur ce téléphone : chacun peut faire son propre film avec les mêmes clips.</p>
-    </main>`;
-  brancherMusique(app, p, etat, resume);
+    <div class="ed-apercu" id="ed-apercu">
+      <video class="ed-v" id="va" playsinline preload="auto"></video><video class="ed-v" id="vb" playsinline preload="auto"></video>
+      <div class="ed-voile" id="ed-voile"></div>
+      <div class="ed-qui" id="ed-qui"></div>
+      <div class="ed-vide" id="ed-vide" hidden>Aucun clip dans le film</div>
+    </div>
+    <div class="ed-commandes">
+      <span class="ed-temps"><b id="ed-t">0:00,0</b> / <span id="ed-total"></span></span>
+      <button class="ed-play" id="ed-play" aria-label="Lecture">${I.lecture}</button>
+      <span class="ed-zoom"><button class="icone petit" id="zm" aria-label="Dézoomer">−</button><button class="icone petit" id="zp" aria-label="Zoomer">${I.plus}</button></span>
+    </div>
+    <div class="ed-frise-cadre">
+      <div class="ed-frise" id="frise"><div class="ed-contenu" id="contenu">
+        <div class="ed-regle" id="regle"></div>
+        <div class="ed-piste" id="piste-clips"></div>
+        <div class="ed-piste ed-piste-musique" id="piste-musique"></div>
+      </div></div>
+      <div class="ed-tete" aria-hidden="true"></div>
+    </div>
+    <div class="ed-panneau" id="panneau"></div>
+  </div>`;
 
-  const v = $('#mv');
-  let finApercu = null;
-  v.ontimeupdate = () => { if (finApercu != null && v.currentTime >= finApercu) { v.pause(); finApercu = null; } };
-  const apercu = async (c, depuis = 'debut') => {
-    choisi = c.id;
-    $$('.clip-montage').forEach(el => el.classList.toggle('choisi', el.dataset.id === c.id));
-    $('#mv-info').innerHTML = `${avatar(c.auteur, 'mini')} ${esc(c.auteur)} · ${heureTxt(c.debut)} · son ${volNom(c.volume).toLowerCase()}`;
-    try {
-      const blob = c.blob || await nuage.telecharger(c);
-      if (v.dataset.id !== c.id) { v.src = URL.createObjectURL(blob); v.dataset.id = c.id; await new Promise(r => { v.onloadedmetadata = r; setTimeout(r, 1500); }); }
-      const vol = c.volume ?? 1;
-      v.muted = vol === 0; v.volume = Math.min(1, vol);
-      const d = (c.coupeDebut || 0) / 1000, fi = (c.coupeFin ?? c.dureeMs) / 1000;
-      v.currentTime = depuis === 'fin' ? Math.max(d, fi - 1) : d;
-      finApercu = fi;
-      v.play().catch(() => {});
-    } catch (e) { toast(e.message); }
+  const frise = $('#frise'), va = $('#va'), vb = $('#vb'), voile = $('#ed-voile');
+  const actif = { el: va, autre: vb, i: -1 };
+  const audio = new Audio();
+  let urlMusique = null;
+  const chargerMusique = async () => {
+    if (urlMusique) URL.revokeObjectURL(urlMusique);
+    urlMusique = etat.musique ? URL.createObjectURL(etat.musique.blob) : null;
+    audio.src = urlMusique || '';
+    E.onde = null;
+    if (etat.musique) ondeMusique(etat.musique.blob).then(o => { E.onde = o; dessinerMusique(); }).catch(() => {});
   };
-  const enregistrer = (c) => local.clips.ecrire(c);
-
-  const deplacer = async (c, vers) => {
-    const i = clips.indexOf(c), j = Math.max(0, Math.min(clips.length - 1, vers));
-    if (i === j) return;
-    clips.splice(i, 1); clips.splice(j, 0, c);
-    await garderOrdre(); dessinerListe();
+  let raf = 0;
+  nettoyer = () => {
+    E.lecture = false; cancelAnimationFrame(raf);
+    va.pause(); vb.pause(); audio.pause();
+    E.urls.forEach(u => URL.revokeObjectURL(u)); if (urlMusique) URL.revokeObjectURL(urlMusique);
+    document.body.classList.remove('editeur');
   };
 
-  // Glisser-déposer par la poignée (doigt ou souris).
-  const glisser = (el, c, e) => {
-    e.preventDefault();
-    const liste = $('#liste');
-    liste.classList.add('tri'); el.classList.add('glisse');
-    const y0 = e.clientY; let dy = 0;
-    const bouge = (ev) => {
-      dy = ev.clientY - y0;
-      el.style.transform = `translateY(${dy}px)`;
-      const autres = $$('.clip-montage', liste).filter(x => x !== el);
-      const milieu = el.getBoundingClientRect().top + el.offsetHeight / 2;
-      const apres = autres.find(x => { const r = x.getBoundingClientRect(); return milieu < r.top + r.height / 2; });
-      const avantMoi = el.nextElementSibling;
-      if ((apres || null) !== avantMoi) {
-        const top0 = el.getBoundingClientRect().top;
-        liste.insertBefore(el, apres || null);
-        const decal = el.getBoundingClientRect().top - top0;
-        dy -= decal; // l'élément a bougé dans la liste : on corrige le décalage du doigt
-        el.style.transform = `translateY(${dy}px)`;
-        y0Corr += decal;
-      }
-      if (ev.clientY < 80) scrollBy(0, -12); else if (ev.clientY > innerHeight - 80) scrollBy(0, 12);
-    };
-    let y0Corr = 0;
-    const bouge2 = (ev) => bouge({ clientY: ev.clientY - y0Corr });
-    const fin = async () => {
-      removeEventListener('pointermove', bouge2); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
-      const ids = $$('.clip-montage', liste).map(x => x.dataset.id);
-      clips = ids.map(x => clips.find(c => c.id === x));
-      await garderOrdre(); dessinerListe();
-    };
-    addEventListener('pointermove', bouge2); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+  const urlDe = async (c) => {
+    if (!E.urls.has(c.id)) E.urls.set(c.id, URL.createObjectURL(c.blob || await nuage.telecharger(c)));
+    return E.urls.get(c.id);
+  };
+  const charger = async (el, c) => {
+    if (el.dataset.id === c.id) return;
+    el.dataset.id = c.id; el.src = await urlDe(c);
+    await new Promise(ok => { el.onloadeddata = ok; el.onerror = ok; setTimeout(ok, 2500); });
+  };
+  const morceauA = (t) => { const M = E.chrono.morceaux; for (let i = M.length - 1; i >= 0; i--) if (t >= M[i].debut - 1e-6) return i; return 0; };
+
+  // --- son pendant l'aperçu ---
+  const effaceVideo = (t) => {
+    if (etat.mixage.mode !== 'remplacer' || !etat.musique) return 1;
+    return 1 - Math.min(1, passagesEffectifs(etat.mixage, E.chrono.total).reduce((s, x) => s + (t > x.debut && t < x.fin ? gainPassage(x, t) : 0), 0));
+  };
+  const reglerSon = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; el.volume = Math.max(0, Math.min(1, vol) * effaceVideo(t)); };
+  const synchroMusique = () => {
+    if (!etat.musique || !E.lecture) { if (!audio.paused) audio.pause(); return; }
+    const x = passagesEffectifs(etat.mixage, E.chrono.total).find(x => E.t >= x.debut && E.t < x.fin);
+    if (!x) { if (!audio.paused) audio.pause(); return; }
+    let voulu = x.depuis + (E.t - x.debut);
+    if (audio.duration > 0 && isFinite(audio.duration)) voulu %= audio.duration;
+    if (Math.abs(audio.currentTime - voulu) > 0.3) audio.currentTime = voulu;
+    audio.volume = Math.max(0, Math.min(1, etat.mixage.volume * gainPassage(x, E.t)));
+    if (audio.paused) audio.play().catch(() => {});
   };
 
-  const brancherCarte = (el) => {
-    const c = clips.find(x => x.id === el.dataset.id);
-    $('.cm-image', el).onclick = () => apercu(c);
-    $('.cm-monter', el).onclick = () => deplacer(c, clips.indexOf(c) - 1);
-    $('.cm-descendre', el).onclick = () => deplacer(c, clips.indexOf(c) + 1);
-    $('.cm-poignee', el).addEventListener('pointerdown', (e) => glisser(el, c, e));
-    $('.cm-dans', el).onchange = (e) => { c.horsFilm = !e.target.checked; el.classList.toggle('hors', c.horsFilm); enregistrer(c); resume(); };
-    $('.cm-volume', el).addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      $$('button', e.currentTarget).forEach(x => x.classList.toggle('actif', x === b));
-      c.volume = Number(b.dataset.v); enregistrer(c);
-      if (choisi === c.id) { v.muted = c.volume === 0; v.volume = Math.min(1, c.volume); }
-    });
-    const deb = $('.coupe-debut', el), fin = $('.coupe-fin', el), garde = $('.coupe-garde', el);
-    const peindre = () => {
-      const a = Number(deb.value), b = Number(fin.value), D = c.dureeMs || 1;
-      garde.style.left = `${a / D * 100}%`; garde.style.right = `${100 - b / D * 100}%`;
-      $('.cd', el).textContent = dixiemes(a); $('.cf', el).textContent = dixiemes(b);
-      $('.cm-duree', el).textContent = dixiemes(b - a);
-    };
-    const changer = (quoi) => {
-      let a = Number(deb.value), b = Number(fin.value);
-      if (b - a < 300) { if (quoi === 'debut') a = b - 300; else b = a + 300; }
-      a = Math.max(0, a); b = Math.min(c.dureeMs, b);
-      deb.value = a; fin.value = b;
-      c.coupeDebut = a > 50 ? a : 0;
-      c.coupeFin = b < c.dureeMs - 50 ? b : null;
-      peindre(); resume();
-    };
-    deb.oninput = () => changer('debut');
-    fin.oninput = () => changer('fin');
-    deb.onchange = () => { enregistrer(c); apercu(c, 'debut'); };
-    fin.onchange = () => { enregistrer(c); apercu(c, 'fin'); };
-    peindre();
+  const montrerQui = () => {
+    const m = E.chrono.morceaux[actif.i];
+    $('#ed-qui').innerHTML = m ? `<span class="ed-num-clip">${m.i + 1}</span>${avatar(m.c.auteur, 'mini')} ${esc(m.c.auteur)} · ${heureTxt(m.c.debut)}` : '';
+  };
+  const afficherTemps = () => { $('#ed-t').textContent = tempsTxt(E.t); };
+  const nettoyerStyle = (el) => { el.style.transition = ''; el.style.opacity = ''; el.style.transform = ''; el.style.clipPath = ''; };
+
+  // Image du film au temps t (à l'arrêt).
+  let jeton = 0;
+  const montrer = async (t) => {
+    const j = ++jeton, M = E.chrono.morceaux;
+    if (!M.length) return;
+    const i = morceauA(t), m = M[i];
+    await charger(actif.el, m.c); if (j !== jeton) return;
+    actif.i = i;
+    actif.el.currentTime = Math.max(0, Math.min(cd(m.c) + (t - m.debut), m.c.dureeMs / 1000 - 0.05));
+    nettoyerStyle(actif.el); nettoyerStyle(actif.autre);
+    actif.el.classList.add('vu'); actif.autre.classList.remove('vu'); voile.style.opacity = '0';
+    reglerSon(actif.el, m.c, t); montrerQui();
+  };
+  // Image d'un clip à un instant précis de la vidéo d'origine (pendant qu'on coupe).
+  const montrerClip = async (c, sec) => {
+    pause();
+    const j = ++jeton;
+    await charger(actif.el, c); if (j !== jeton) return;
+    actif.el.currentTime = Math.max(0, Math.min(sec, c.dureeMs / 1000 - 0.05));
+    nettoyerStyle(actif.el); actif.el.classList.add('vu'); actif.autre.classList.remove('vu');
   };
 
-  function dessinerListe() {
-    const liste = $('#liste');
-    liste.classList.remove('tri');
-    liste.innerHTML = clips.map((c, i) => (i ? raccord(clips[i - 1], c) : '') + carte(c, i)).join('');
-    $$('.clip-montage', liste).forEach(brancherCarte);
-    $$('.raccord', liste).forEach(b => b.onclick = async () => {
-      const a = clips.find(c => c.id === b.dataset.a), z = clips.find(c => c.id === b.dataset.b);
-      const k = cleRaccord(a, z);
-      const t = await choisirTransition(`Entre le clip ${clips.indexOf(a) + 1} et le clip ${clips.indexOf(z) + 1}`, trans.raccords[k] || null, trans.type);
-      if (!t) return;
-      if (t === 'defaut') delete trans.raccords[k]; else trans.raccords[k] = t;
-      await garderTrans(); dessinerListe(); dessinerTransitions();
-    });
-    const perso = ordrePerso(clips);
-    $('#type-ordre').textContent = perso ? "dans l'ordre choisi" : "dans l'ordre de prise";
-    $('#ordre-prise').hidden = !perso;
-    resume();
-  }
-  function dessinerTransitions() {
-    $('#bloc-transitions').innerHTML = blocTransitions();
-    $$('#bloc-transitions .vignette-transition').forEach(b => b.onclick = async () => {
-      trans.type = b.dataset.t;
-      await garderTrans(); dessinerTransitions(); dessinerListe();
-    });
-    $$('#duree-trans button').forEach(b => b.onclick = async () => {
-      trans.duree = Number(b.dataset.v); await garderTrans(); dessinerTransitions(); resume();
-    });
-  }
-  dessinerListe();
-  dessinerTransitions();
-
-  $('#ordre-prise').onclick = async () => {
-    clips.sort((a, b) => a.debut - b.debut);
-    await local.reglages.ecrire('ordre:' + id, null); dessinerListe(); toast("Clips remis dans l'ordre de prise");
-  };
-  $$('[data-tous]').forEach(b => b.onclick = async () => {
-    for (const c of clips) {
-      if (b.dataset.tous === 'son') c.volume = 1;
-      if (b.dataset.tous === 'muet') c.volume = 0;
-      if (b.dataset.tous === 'garder') c.horsFilm = false;
-      if (b.dataset.tous === 'couper') { c.coupeDebut = 0; c.coupeFin = null; }
-      await enregistrer(c);
+  // --- lecture du film, avec les transitions ---
+  const transitionVisuelle = (ancien, nouveau, type, T) => {
+    const ms = Math.round(T * 1000);
+    nettoyerStyle(nouveau); nouveau.style.zIndex = '2'; ancien.style.zIndex = '1';
+    if (type === 'aucune' || ms < 30) { nouveau.classList.add('vu'); ancien.classList.remove('vu'); return; }
+    if (type === 'noir' || type === 'blanc') {
+      voile.style.background = type === 'noir' ? '#000' : '#fff';
+      voile.style.transition = `opacity ${ms / 2}ms`; voile.style.opacity = '1';
+      setTimeout(() => { nouveau.classList.add('vu'); ancien.classList.remove('vu'); voile.style.opacity = '0'; }, ms / 2);
+      return;
     }
-    ecranMontage(id);
+    const depart = { glisser: { transform: 'translateX(100%)' }, balayage: { clipPath: 'inset(0 0 0 100%)' }, cercle: { clipPath: 'circle(0% at 50% 50%)' }, zoom: { transform: 'scale(.3)', opacity: '0' } }[type] || { opacity: '0' };
+    const arrivee = { glisser: { transform: 'translateX(0)' }, balayage: { clipPath: 'inset(0 0 0 0)' }, cercle: { clipPath: 'circle(75% at 50% 50%)' }, zoom: { transform: 'scale(1)', opacity: '1' } }[type] || { opacity: '1' };
+    Object.assign(nouveau.style, depart); nouveau.classList.add('vu');
+    void nouveau.offsetWidth;
+    nouveau.style.transition = `opacity ${ms}ms ease, transform ${ms}ms ease, clip-path ${ms}ms ease`;
+    Object.assign(nouveau.style, arrivee);
+    setTimeout(() => { ancien.classList.remove('vu'); nettoyerStyle(nouveau); }, ms + 30);
+  };
+  const prechargerSuivant = () => {
+    const n = E.chrono.morceaux[actif.i + 1];
+    if (n) charger(actif.autre, n.c).then(() => { if (actif.autre.dataset.id === n.c.id && actif.autre.paused) actif.autre.currentTime = cd(n.c); });
+  };
+  let bascule = false;
+  const basculer = async () => {
+    if (bascule) return; bascule = true;
+    const M = E.chrono.morceaux, m = M[actif.i], n = M[actif.i + 1];
+    const ancien = actif.el, nouveau = actif.autre;
+    await charger(nouveau, n.c);
+    if (Math.abs(nouveau.currentTime - cd(n.c)) > 0.06) nouveau.currentTime = cd(n.c); // déjà prêt si préchargé
+    reglerSon(nouveau, n.c, n.debut);
+    if (E.lecture) nouveau.play().catch(() => {});
+    transitionVisuelle(ancien, nouveau, effetVisible(m.type, m.c, n.c), m.T);
+    actif.el = nouveau; actif.autre = ancien; actif.i += 1;
+    montrerQui();
+    setTimeout(() => { if (actif.autre === ancien) { ancien.pause(); prechargerSuivant(); } }, Math.min(m.T * 1000 + 30, Math.max(0, n.duree * 1000 - 400)));
+    bascule = false;
+  };
+  const boucle = () => {
+    if (!E.lecture) return;
+    const M = E.chrono.morceaux, m = M[actif.i];
+    if (m && !bascule) {
+      E.t = m.debut + (actif.el.currentTime - cd(m.c));
+      const n = M[actif.i + 1];
+      if (n && (E.t >= n.debut || actif.el.ended)) basculer();
+      else if (!n && (E.t >= E.chrono.total - 0.03 || actif.el.ended)) { E.t = E.chrono.total; pause(); }
+      reglerSon(actif.el, m.c, E.t);
+    }
+    afficherTemps();
+    frise.scrollLeft = E.t * E.pps;
+    synchroMusique();
+    raf = requestAnimationFrame(boucle);
+  };
+  const jouer = async () => {
+    if (!E.chrono.morceaux.length) return;
+    if (E.t >= E.chrono.total - 0.1) E.t = 0;
+    await montrer(E.t);
+    E.lecture = true; $('#ed-play').innerHTML = I.pause; $('#ed-play').classList.add('en-lecture');
+    actif.el.play().catch(() => {});
+    prechargerSuivant();
+    raf = requestAnimationFrame(boucle);
+  };
+  function pause() {
+    if (!E.lecture) return;
+    E.lecture = false; cancelAnimationFrame(raf);
+    va.pause(); vb.pause(); audio.pause();
+    $('#ed-play').innerHTML = I.lecture; $('#ed-play').classList.remove('en-lecture');
+  }
+  $('#ed-play').onclick = () => E.lecture ? pause() : jouer();
+
+  // --- frise ---
+  let attenteImage = 0;
+  const allerA = (t, montrerImage = true) => {
+    E.t = Math.max(0, Math.min(E.chrono.total, t));
+    frise.scrollLeft = E.t * E.pps; afficherTemps();
+    if (montrerImage) montrer(E.t);
+  };
+  frise.addEventListener('pointerdown', () => pause());
+  frise.addEventListener('wheel', () => pause(), { passive: true });
+  frise.addEventListener('scroll', () => {
+    if (E.lecture) return; // c'est la lecture qui fait défiler
+    E.t = Math.max(0, Math.min(E.chrono.total, frise.scrollLeft / E.pps)); afficherTemps();
+    cancelAnimationFrame(attenteImage); attenteImage = requestAnimationFrame(() => montrer(E.t));
   });
-  $('#creer').onclick = () => creerFilm(p);
+
+  const dessinerMusique = () => {
+    const piste = $('#piste-musique'), pad = frise.clientWidth / 2, total = E.chrono.total;
+    if (!etat.musique) {
+      piste.innerHTML = `<button class="ed-ajout-musique" style="left:${pad}px;width:${Math.max(120, total * E.pps)}px">${I.musique} Ajouter une musique</button>`;
+    } else {
+      const ps = passagesEffectifs(etat.mixage, total);
+      piste.innerHTML = ps.map(x => `<button class="ed-passage ${E.sel?.type === 'passage' && E.sel.k === x.k ? 'choisi' : ''}" data-k="${x.k}"
+          style="left:${pad + x.debut * E.pps}px;width:${(x.fin - x.debut) * E.pps}px">
+          <canvas></canvas><i class="fe" style="width:${x.fondEntree * E.pps}px"></i><i class="fs" style="width:${x.fondSortie * E.pps}px"></i>
+          <span>${x.suite ? I.remettre : I.musique}${esc(etat.musique.nom.replace(/\.[^.]+$/, ''))}</span></button>`).join('') ||
+        `<button class="ed-ajout-musique" style="left:${pad}px;width:${Math.max(120, total * E.pps)}px">${I.plus} Remettre la musique</button>`;
+      // forme d'onde de la partie de la chanson jouée
+      $$('.ed-passage', piste).forEach(b => {
+        const x = ps.find(y => y.k === Number(b.dataset.k)), cv = $('canvas', b);
+        const w = Math.max(1, Math.round((x.fin - x.debut) * E.pps)), h = 30;
+        cv.width = w; cv.height = h;
+        if (!E.onde) return;
+        const g = cv.getContext('2d'); g.fillStyle = 'rgba(255,255,255,.55)';
+        for (let px = 0; px < w; px += 2) {
+          let st = x.depuis + px / E.pps; if (E.onde.duree > 0) st %= E.onde.duree;
+          const v = E.onde.pics[Math.floor(st / 0.05)] || 0, hh = Math.max(1, v * h);
+          g.fillRect(px, (h - hh) / 2, 1.4, hh);
+        }
+      });
+    }
+    $$('.ed-passage', piste).forEach(b => b.onclick = () => choisir({ type: 'passage', k: Number(b.dataset.k) }));
+    $$('.ed-ajout-musique', piste).forEach(b => b.onclick = () => {
+      if (etat.musique && etat.mixage.passages) { etat.mixage.passages = null; garderMixage(); dessinerMusique(); return; }
+      choisir({ type: 'musique' });
+      if (!etat.musique) setTimeout(() => $('#panneau .m-fichier')?.click(), 60);
+    });
+  };
+  const dessinerFrise = () => {
+    E.chrono = chronologie(film(), trans);
+    const M = E.chrono.morceaux, total = E.chrono.total, pad = frise.clientWidth / 2;
+    $('#contenu').style.width = `${pad * 2 + total * E.pps}px`;
+    $('#ed-total').textContent = tempsTxt(total);
+    $('#ed-resume').textContent = `${pluriel(M.length, 'clip')} · ${dureeTxt(total * 1000)}`;
+    $('#ed-vide').hidden = !!M.length;
+    // règle : une graduation par seconde, un chiffre quand il y a la place
+    const pasTxt = [1, 2, 5, 10, 15, 30, 60].find(x => x * E.pps >= 46) || 60;
+    let regle = '';
+    for (let s = 0; s <= total + 0.001; s++) regle += `<i style="left:${pad + s * E.pps}px" class="${s % pasTxt ? '' : 'grand'}">${s % pasTxt ? '' : `<span>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</span>`}</i>`;
+    $('#regle').innerHTML = regle;
+    $('#piste-clips').innerHTML = M.map(m => `<button class="ed-clip ${E.sel?.type === 'clip' && E.sel.id === m.c.id ? 'choisi' : ''}" data-id="${m.c.id}"
+        style="left:${pad + m.debut * E.pps}px;width:${m.duree * E.pps}px;z-index:${m.i + 1};${m.c.miniature ? `background-image:url(${m.c.miniature})` : ''}">
+        <span class="ed-num">${m.i + 1}</span>${(m.c.volume ?? 1) === 0 ? `<span class="ed-muet">${I.sonCoupe}</span>` : ''}</button>`).join('') +
+      M.slice(0, -1).map(m => `<button class="ed-trans ${m.type === 'aucune' ? 'sans' : ''} ${trans.raccords[cleRaccord(m.c, M[m.i + 1].c)] ? 'perso' : ''}" data-i="${m.i}"
+        style="left:${pad + (m.debut + m.duree - m.T / 2) * E.pps}px" aria-label="Transition">${I.transition}</button>`).join('');
+    $$('.ed-clip').forEach(b => b.onclick = () => {
+      const m = M.find(x => x.c.id === b.dataset.id);
+      choisir({ type: 'clip', id: m.c.id });
+      allerA(m.debut + 0.02);
+    });
+    $$('.ed-trans').forEach(b => b.onclick = () => choisirRaccord(Number(b.dataset.i)));
+    dessinerMusique();
+    if (E.t > total) E.t = total;
+    frise.scrollLeft = E.t * E.pps;
+    afficherTemps();
+  };
+  const choisirRaccord = async (i) => {
+    const M = E.chrono.morceaux, a = M[i].c, z = M[i + 1].c, k = cleRaccord(a, z);
+    const t = await choisirTransition(`Entre le clip ${i + 1} et le clip ${i + 2}`, trans.raccords[k] || null, trans.type);
+    if (!t) return;
+    if (t === 'defaut') delete trans.raccords[k]; else trans.raccords[k] = t;
+    await garderTrans(); dessinerFrise(); dessinerPanneau();
+    allerA(M[i + 1].debut - 0.8); jouer(); setTimeout(() => { if (E.t > M[i + 1].debut + 1.2) pause(); }, 2200);
+  };
+  $('#zp').onclick = () => { E.pps = Math.min(200, E.pps * 1.5); dessinerFrise(); };
+  $('#zm').onclick = () => { E.pps = Math.max(8, E.pps / 1.5); dessinerFrise(); };
+  addEventListener('resize', () => { if (location.hash.endsWith('/montage')) dessinerFrise(); });
+
+  // --- panneau du bas ---
+  function choisir(sel) { E.sel = sel; dessinerFrise(); dessinerPanneau(); }
+  const fermerSel = () => choisir(null);
+
+  const panneauGeneral = () => {
+    const hors = clips.filter(c => c.horsFilm).length;
+    $('#panneau').innerHTML = `<div class="ed-outils">
+        <button data-o="transitions">${I.transition}<b>Transitions</b><small>${NOMS_TRANSITIONS[trans.type]}${trans.type !== 'aucune' ? ` · ${String(trans.duree).replace('.', ',')} s` : ''}</small></button>
+        <button data-o="musique">${I.musique}<b>Musique</b><small>${etat.musique ? esc(etat.musique.nom) : 'Aucune'}</small></button>
+        <button data-o="ordre">${I.poignee}<b>Ordre</b><small>${ordrePerso(clips) ? 'choisi' : 'de prise'}</small></button>
+        <button data-o="tous">${I.reglages}<b>Tous les clips</b><small>son, coupes</small></button>
+        ${hors ? `<button data-o="cote">${I.oeilBarre}<b>Mis de côté</b><small>${pluriel(hors, 'clip')}</small></button>` : ''}
+      </div>
+      <p class="aide petit">Fais glisser la frise pour te promener dans le film. Touche un clip pour le couper et régler son son, une bande de musique pour la couper, la fondre ou la faire reprendre, et un rond ${I.transition} pour changer une transition.</p>`;
+    $$('[data-o]', $('#panneau')).forEach(b => b.onclick = () => ({
+      transitions: feuilleTransitions, musique: () => choisir({ type: 'musique' }), ordre: feuilleOrdre, tous: feuilleTous, cote: feuilleCote,
+    })[b.dataset.o]());
+  };
+
+  const panneauClip = (c) => {
+    const M = E.chrono.morceaux, m = M.find(x => x.c.id === c.id);
+    const D = c.dureeMs;
+    $('#panneau').innerHTML = `<div class="ed-entete">${avatar(c.auteur, 'mini')}<b>Clip ${m ? m.i + 1 : ''} · ${esc(c.auteur)}</b><span>${heureTxt(c.debut)} · <em id="pc-duree">${dixiemes(dureeEff(c))}</em></span>
+        <button class="icone petit" id="pc-fermer" aria-label="Fermer">${I.fermer}</button></div>
+      <div class="etiquette">${I.ciseaux} Couper <small>glisse les poignées : l'aperçu montre l'image</small></div>
+      <div class="pellicule" id="pell"><div class="pell-images" id="pell-images">${c.miniature ? Array(8).fill(`<i ${fondImage(c.miniature)}></i>`).join('') : ''}</div>
+        <i class="pell-ombre g"></i><i class="pell-ombre d"></i><i class="pell-cadre"></i>
+        <span class="pell-poignee g" data-p="g"></span><span class="pell-poignee d" data-p="d"></span></div>
+      <div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>
+      <div class="etiquette">Son de la vidéo</div>
+      <div class="segments" id="pc-vol">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
+      <div class="ed-actions">
+        <button id="pc-avant" ${!m || m.i === 0 ? 'disabled' : ''}>${I.retour}Avant</button>
+        <button id="pc-apres" ${!m || m.i === M.length - 1 ? 'disabled' : ''}><span class="tourne">${I.retour}</span>Après</button>
+        ${m && m.i < M.length - 1 ? `<button id="pc-trans">${I.transition}${NOMS_TRANSITIONS[m.type]}</button>` : ''}
+        <button id="pc-cote">${I.oeilBarre}Mettre de côté</button>
+      </div>`;
+    $('#pc-fermer').onclick = fermerSel;
+    const pell = $('#pell');
+    const peindre = () => {
+      const a = (c.coupeDebut || 0) / D * 100, b = (c.coupeFin ?? D) / D * 100;
+      $('.pell-ombre.g', pell).style.width = `${a}%`; $('.pell-ombre.d', pell).style.width = `${100 - b}%`;
+      $('.pell-cadre', pell).style.left = `${a}%`; $('.pell-cadre', pell).style.right = `${100 - b}%`;
+      $('.pell-poignee.g', pell).style.left = `${a}%`; $('.pell-poignee.d', pell).style.left = `${b}%`;
+      $('#pc-d').textContent = dixiemes(c.coupeDebut || 0); $('#pc-f').textContent = dixiemes(c.coupeFin ?? D);
+      $('#pc-duree').textContent = dixiemes(dureeEff(c));
+    };
+    peindre();
+    const enMs = (x) => { const r = pell.getBoundingClientRect(); return Math.max(0, Math.min(D, (x - r.left) / r.width * D)); };
+    pell.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const poi = e.target.closest('.pell-poignee');
+      let quoi = poi?.dataset.p;
+      if (!quoi) { // toucher la pellicule : voir l'image, ou attraper la poignée la plus proche
+        const ms = enMs(e.clientX), a = c.coupeDebut || 0, b = c.coupeFin ?? D;
+        if (Math.abs(ms - a) < D * 0.06) quoi = 'g'; else if (Math.abs(ms - b) < D * 0.06) quoi = 'd';
+        else { montrerClip(c, ms / 1000); return; }
+      }
+      pell.classList.add('actif');
+      const bouge = (ev) => {
+        let ms = Math.round(enMs(ev.clientX) / 50) * 50;
+        if (quoi === 'g') { ms = Math.min(ms, (c.coupeFin ?? D) - 300); c.coupeDebut = ms > 50 ? ms : 0; }
+        else { ms = Math.max(ms, (c.coupeDebut || 0) + 300); c.coupeFin = ms < D - 50 ? ms : null; }
+        peindre();
+        montrerClip(c, (quoi === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D)) / 1000 - (quoi === 'd' ? 0.04 : 0));
+      };
+      const fin = async () => {
+        removeEventListener('pointermove', bouge); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
+        pell.classList.remove('actif');
+        await local.clips.ecrire(c);
+        dessinerFrise();
+        const m2 = E.chrono.morceaux.find(x => x.c.id === c.id);
+        if (m2) { E.t = quoi === 'g' ? m2.debut : m2.debut + m2.duree - 0.05; frise.scrollLeft = E.t * E.pps; afficherTemps(); }
+      };
+      addEventListener('pointermove', bouge); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+      bouge(e);
+    });
+    // vraies images du clip
+    (async () => {
+      try {
+        if (!E.images.has(c.id)) E.images.set(c.id, await imagesClip(c, await urlDe(c)));
+        const el = $('#pell-images'); if (el && E.sel?.id === c.id) el.innerHTML = E.images.get(c.id).map(x => `<i ${fondImage(x)}></i>`).join('');
+      } catch (_) {}
+    })();
+    $('#pc-sanscoupe').onclick = async () => { c.coupeDebut = 0; c.coupeFin = null; await local.clips.ecrire(c); peindre(); dessinerFrise(); };
+    $('#pc-vol').addEventListener('click', async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      $$('button', $('#pc-vol')).forEach(x => x.classList.toggle('actif', x === b));
+      c.volume = Number(b.dataset.v); await local.clips.ecrire(c); dessinerFrise();
+    });
+    const bouger = async (d) => {
+      const f = film(), i = f.indexOf(c), autre = f[i + d]; if (!autre) return;
+      const a = clips.indexOf(c), z = clips.indexOf(autre);
+      clips[a] = autre; clips[z] = c;
+      await garderOrdre(); dessinerFrise(); dessinerPanneau();
+      const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); allerA(m2.debut + 0.02);
+    };
+    $('#pc-avant').onclick = () => bouger(-1);
+    $('#pc-apres').onclick = () => bouger(1);
+    $('#pc-trans') && ($('#pc-trans').onclick = () => choisirRaccord(m.i));
+    $('#pc-cote').onclick = async () => {
+      c.horsFilm = true; await local.clips.ecrire(c);
+      toast('Clip mis de côté : il ne sera pas dans le film'); fermerSel();
+    };
+  };
+
+  const panneauMusique = () => {
+    const total = E.chrono.total;
+    const ps = etat.musique ? passagesEffectifs(etat.mixage, total) : [];
+    const k = E.sel?.type === 'passage' ? E.sel.k : null;
+    const x = ps.find(y => y.k === k);
+    const dureeChanson = (audio.duration > 0 && isFinite(audio.duration)) ? audio.duration : (E.onde?.duree || 240);
+    $('#panneau').innerHTML = `<div class="ed-entete">${I.musique}<b>${x ? `Passage ${ps.indexOf(x) + 1}` : 'Musique'}</b><span>${x ? `${tempsTxt(x.debut)} → ${tempsTxt(x.fin)}` : ''}</span>
+        <button class="icone petit" id="pm-fermer" aria-label="Fermer">${I.fermer}</button></div>
+      ${x ? `
+      <div class="ed-actions">
+        <button id="pm-debut">${I.entree}Commencer ici</button>
+        <button id="pm-fin">${I.sortie}Arrêter ici</button>
+        <button id="pm-couper">${I.ciseaux}Couper ici</button>
+        <button id="pm-suppr" class="rouge">${I.poubelle}Supprimer</button>
+      </div>
+      <p class="aide petit">« ici » = la ligne blanche de la frise (${tempsTxt(E.t)}).</p>
+      <div class="option-ligne"><div><b>${I.remettre} Reprendre la chanson</b><span>là où elle s'était arrêtée au passage d'avant</span></div>
+        <label class="interrupteur"><input type="checkbox" id="pm-suite" ${x.suite ? 'checked' : ''} ${ps.indexOf(x) === 0 ? 'disabled' : ''}><i></i></label></div>
+      <label class="curseur" ${x.suite ? 'hidden' : ''} id="pm-depuis-l"><span>Début dans la chanson</span><input type="range" id="pm-depuis" min="0" max="${Math.max(1, dureeChanson - 1).toFixed(1)}" step="0.5" value="${x.depuis}"><b id="pm-depuis-v">${tempsTxt(x.depuis)}</b></label>
+      <label class="curseur"><span>Fondu d'entrée</span><input type="range" id="pm-fe" min="0" max="5" step="0.1" value="${x.fondEntree}"><b id="pm-fe-v">${dixiemes(x.fondEntree * 1000)}</b></label>
+      <label class="curseur"><span>Fondu de sortie</span><input type="range" id="pm-fs" min="0" max="5" step="0.1" value="${x.fondSortie}"><b id="pm-fs-v">${dixiemes(x.fondSortie * 1000)}</b></label>
+      <button class="bouton large discret" id="pm-tout">Voir toute la musique</button>` : `
+      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
+      ${etat.musique ? `<div class="etiquette">Passages <small>la musique joue sur les bandes de la frise</small></div>
+        <div class="ed-liste-passages">${ps.map((y, j) => `<button class="puce" data-k="${y.k}">${j + 1} · ${tempsTxt(y.debut)} → ${tempsTxt(y.fin)}</button>`).join('') || '<span class="aide petit">Aucun passage</span>'}</div>
+        <button class="bouton large secondaire" id="pm-ajouter">${I.plus} Ajouter un passage ici (${tempsTxt(E.t)})</button>` : ''}`}`;
+    $('#pm-fermer').onclick = fermerSel;
+    if (!x) {
+      brancherMusique($('#panneau'), p, etat, async (musique) => {
+        // le mode et le volume sont déjà enregistrés ; on ne redessine que si la chanson change
+        if (musique?.blob === audio._blob) return;
+        audio._blob = musique?.blob;
+        if (!musique) etat.mixage.passages = null;
+        await chargerMusique(); await garderMixage(); dessinerFrise(); dessinerPanneau();
+      });
+      $$('.ed-liste-passages [data-k]', $('#panneau')).forEach(b => b.onclick = () => {
+        const y = ps.find(z => z.k === Number(b.dataset.k)); choisir({ type: 'passage', k: y.k }); allerA(y.debut + 0.02);
+      });
+      $('#pm-ajouter') && ($('#pm-ajouter').onclick = async () => {
+        if (ps.some(y => E.t >= y.debut - 0.05 && E.t < y.fin)) return toast('Il y a déjà de la musique ici : déplace la ligne blanche dans un trou.');
+        materialiser();
+        const suivant = ps.find(y => y.debut > E.t);
+        etat.mixage.passages.push({ debut: E.t, fin: suivant ? suivant.debut : null, depuis: 0, suite: ps.some(y => y.fin <= E.t), fondEntree: 0.5, fondSortie: 1 });
+        await garderMixage(); choisir({ type: 'passage', k: etat.mixage.passages.length - 1 });
+      });
+      return;
+    }
+    const src = () => { materialiser(); return etat.mixage.passages[x.k]; };
+    const voisins = () => {
+      const autres = passagesEffectifs(etat.mixage, total).filter(y => y.k !== x.k);
+      return { avant: Math.max(0, ...autres.filter(y => y.debut < x.debut).map(y => y.fin)), apres: Math.min(total, ...autres.filter(y => y.debut > x.debut).map(y => y.debut)) };
+    };
+    const apres = async (redessinerPanneau = true) => { await garderMixage(); dessinerFrise(); if (redessinerPanneau) dessinerPanneau(); };
+    $('#pm-debut').onclick = async () => {
+      const v = voisins(), s = src(); s.debut = Math.max(v.avant, Math.min(E.t, x.fin - 0.5)); await apres();
+    };
+    $('#pm-fin').onclick = async () => {
+      const v = voisins(), s = src(); const f = Math.min(v.apres, Math.max(E.t, x.debut + 0.5)); s.fin = f >= total - 0.05 ? null : f; await apres();
+    };
+    $('#pm-couper').onclick = async () => {
+      if (E.t <= x.debut + 0.3 || E.t >= x.fin - 0.3) return toast('Place la ligne blanche au milieu du passage pour le couper.');
+      const s = src();
+      const nouveau = { debut: E.t, fin: s.fin, suite: true, fondEntree: 0, fondSortie: s.fondSortie };
+      s.fin = E.t; s.fondSortie = 0;
+      etat.mixage.passages.push(nouveau);
+      await garderMixage();
+      toast('Passage coupé en deux : déplace le début du 2ᵉ, ou supprime-le');
+      choisir({ type: 'passage', k: etat.mixage.passages.length - 1 });
+    };
+    $('#pm-suppr').onclick = async () => {
+      materialiser(); etat.mixage.passages.splice(x.k, 1);
+      await garderMixage(); choisir({ type: 'musique' });
+    };
+    $('#pm-tout').onclick = () => choisir({ type: 'musique' });
+    $('#pm-suite').onchange = async (e) => { const s = src(); s.suite = e.target.checked; if (!s.suite) s.depuis = x.depuis; await apres(); };
+    const curseur = (idc, champ, txt) => {
+      const el = $('#' + idc);
+      el.oninput = async () => { src()[champ] = Number(el.value); $(`#${idc}-v`).textContent = txt(Number(el.value)); await apres(false); };
+      el.onchange = () => { allerA(champ === 'fondSortie' ? Math.max(x.debut, x.fin - Number(el.value) - 1) : x.debut); jouer(); };
+    };
+    curseur('pm-depuis', 'depuis', tempsTxt);
+    curseur('pm-fe', 'fondEntree', (v) => dixiemes(v * 1000));
+    curseur('pm-fs', 'fondSortie', (v) => dixiemes(v * 1000));
+  };
+  const materialiser = () => { if (!etat.mixage.passages) etat.mixage.passages = [passageDefaut(E.chrono.total)]; };
+
+  function dessinerPanneau() {
+    const s = E.sel;
+    if (s?.type === 'clip') { const c = clips.find(x => x.id === s.id); if (c && !c.horsFilm) return panneauClip(c); }
+    if (s?.type === 'musique' || s?.type === 'passage') return panneauMusique();
+    E.sel = null; panneauGeneral();
+  }
+
+  // --- feuilles ---
+  const feuilleTransitions = () => boite(`<h2>Transitions</h2><p class="aide">Pour tout le film ; touche un rond ${I.transition} dans la frise pour changer un seul raccord.</p>
+      <div class="grille-transitions">${Object.entries(NOMS_TRANSITIONS).map(([k, n]) =>
+        `<button class="vignette-transition ${k === trans.type ? 'actif' : ''}" data-t="${k}"><i class="tr-${k}"></i>${n}</button>`).join('')}</div>
+      <div class="etiquette">Durée</div>
+      <div class="segments" id="f-duree">${DUREES_TRANSITION.map(x => `<button data-v="${x.v}" class="${Math.abs(trans.duree - x.v) < 0.01 ? 'actif' : ''}">${x.n}<small>${String(x.v).replace('.', ',')} s</small></button>`).join('')}</div>
+      ${Object.keys(trans.raccords).length ? `<button class="bouton large discret" id="f-raz">${I.remettre} Oublier les ${pluriel(Object.keys(trans.raccords).length, 'raccord')} réglés à part</button>` : ''}
+      <div class="rangee"><button class="bouton" data-a="ok">OK</button></div>`, (f, fe) => {
+    f.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-t]'), d = e.target.closest('#f-duree button');
+      if (t) { trans.type = t.dataset.t; $$('[data-t]', f).forEach(x => x.classList.toggle('actif', x === t)); }
+      if (d) { trans.duree = Number(d.dataset.v); $$('#f-duree button', f).forEach(x => x.classList.toggle('actif', x === d)); }
+      if (e.target.closest('#f-raz')) { trans.raccords = {}; e.target.closest('#f-raz').remove(); }
+      if (t || d || e.target.closest('#f-raz')) { await garderTrans(); dessinerFrise(); dessinerPanneau(); }
+      if (e.target.closest('[data-a=ok]')) fe();
+    });
+  });
+  const feuilleOrdre = () => {
+    const lignes = () => film().map((c, i) => `<div class="ordre-ligne" data-id="${c.id}"><span class="ordre-poignee">${I.poignee}</span>
+        <i ${fondImage(c.miniature)}></i><b>${i + 1}</b><span>${esc(c.auteur)} · ${heureTxt(c.debut)}<small>${dixiemes(dureeEff(c))}</small></span></div>`).join('');
+    boite(`<h2>Ordre des clips</h2><p class="aide">Glisse un clip par sa poignée ${I.poignee}.</p>
+      <div class="liste-ordre" id="liste-ordre">${lignes()}</div>
+      <div class="rangee"><button class="bouton discret" id="o-prise">${I.remettre} Ordre de prise</button><button class="bouton" data-a="ok">OK</button></div>`, (f, fe) => {
+      const liste = $('#liste-ordre', f);
+      const appliquer = async (ids) => {
+        const hors = clips.filter(c => c.horsFilm);
+        clips = [...ids.map(x => clips.find(c => c.id === x)), ...hors];
+        await garderOrdre(); dessinerFrise(); dessinerPanneau();
+        $$('.ordre-ligne b', liste).forEach((b, i) => b.textContent = i + 1);
+      };
+      rendreTriable(liste, '.ordre-ligne', '.ordre-poignee', appliquer);
+      $('#o-prise', f).onclick = async () => {
+        clips.sort((a, b) => a.debut - b.debut); await local.reglages.ecrire('ordre:' + id, null);
+        liste.innerHTML = lignes(); dessinerFrise(); dessinerPanneau();
+      };
+      $('[data-a=ok]', f).onclick = fe;
+    });
+  };
+  const feuilleTous = () => boite(`<h2>Tous les clips</h2>
+      <button class="ligne-menu" data-tous="son">${I.musique} Son normal partout</button>
+      <button class="ligne-menu" data-tous="faible">${I.musique} Son faible partout</button>
+      <button class="ligne-menu" data-tous="muet">${I.sonCoupe} Couper le son de toutes les vidéos</button>
+      <button class="ligne-menu" data-tous="couper">${I.ciseaux} Enlever toutes les coupes</button>`, (f, fe) => {
+    $$('[data-tous]', f).forEach(b => b.onclick = async () => {
+      for (const c of clips) {
+        if (b.dataset.tous === 'son') c.volume = 1;
+        if (b.dataset.tous === 'faible') c.volume = 0.35;
+        if (b.dataset.tous === 'muet') c.volume = 0;
+        if (b.dataset.tous === 'couper') { c.coupeDebut = 0; c.coupeFin = null; }
+        await local.clips.ecrire(c);
+      }
+      fe(); toast('Fait'); dessinerFrise(); dessinerPanneau();
+    });
+  });
+  const feuilleCote = () => boite(`<h2>Clips mis de côté</h2><p class="aide">Ils ne sont pas dans le film (sur ce téléphone).</p>
+      <div class="liste-ordre">${clips.filter(c => c.horsFilm).map(c => `<div class="ordre-ligne" data-id="${c.id}"><i ${fondImage(c.miniature)}></i>
+        <span>${esc(c.auteur)} · ${heureTxt(c.debut)}<small>${dixiemes(dureeEff(c))}</small></span><button class="bouton petit secondaire" data-remettre="${c.id}">Remettre</button></div>`).join('')}</div>`, (f, fe) => {
+    $$('[data-remettre]', f).forEach(b => b.onclick = async () => {
+      const c = clips.find(x => x.id === b.dataset.remettre); c.horsFilm = false; await local.clips.ecrire(c);
+      b.closest('.ordre-ligne').remove(); dessinerFrise(); dessinerPanneau();
+      if (!clips.some(x => x.horsFilm)) fe();
+    });
+  });
+
+  $('#creer').onclick = () => { pause(); creerFilm(p); };
+  E.pps = Math.max(24, Math.min(90, frise.clientWidth * 3.5 / Math.max(1, chronologie(film(), trans).total)));
+  audio._blob = etat.musique?.blob;
+  await chargerMusique();
+  dessinerFrise();
+  dessinerPanneau();
+  montrer(0);
 }
 
 async function creerFilm(p) {
@@ -868,7 +1297,7 @@ async function creerFilm(p) {
   const choix = await new Promise((ok) => {
     boite(`<h2>Créer le film</h2>
       <p class="aide" id="resume-film">${pluriel(dansFilm.length, 'clip')}, ${ordrePerso(dansFilm) ? "dans l'ordre choisi" : "dans l'ordre où ils ont été pris"} · <span class="duree-film">${dureeTxt(dureeFilm(dansFilm, trans))}</span>${tous.length > dansFilm.length ? ` · ${tous.length - dansFilm.length} mis de côté` : ''}${reglages ? ` · ${pluriel(reglages, 'clip')} retouché${reglages > 1 ? 's' : ''}` : ''}</p>
-      <a class="lien-montage" href="#/p/${p.id}/montage">${I.ciseaux}<span><b>Montage avancé</b><small>ordre, transitions, son de chaque clip, coupes</small></span>${I.retour}</a>
+      <a class="lien-montage" href="#/p/${p.id}/montage">${I.ciseaux}<span><b>Montage avancé</b><small>frise, coupes à l'image près, son, musique en passages</small></span>${I.retour}</a>
       <div class="etiquette">Transitions</div>
       <div class="segments" data-nom="transition">${[...new Set(['aucune', 'fondu', 'noir', 'hasard', trans.type])].map(k =>
         `<button data-v="${k}" class="${k === trans.type ? 'actif' : ''}">${k === 'noir' ? 'Noir' : NOMS_TRANSITIONS[k]}</button>`).join('')}</div>
@@ -910,7 +1339,7 @@ async function creerFilm(p) {
   try {
     const liste = avecTransitions(ordonner((await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t))).filter(c => !c.horsFilm), rm.ordre), trans);
     const { monter } = await import('./montage.js');
-    const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, dureeTransition: trans.duree, progres: (x, t) => progres(0.1 + x * 0.9, t) });
+    const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, dureeTransition: trans.duree, passages: etat.musique ? passagesEffectifs(etat.mixage, chronologie(liste, trans).total) : null, progres: (x, t) => progres(0.1 + x * 0.9, t) });
     fermerProgres();
     const nom = `${p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film'}.mp4`;
     garderDansDocuments(film, nom);
@@ -937,12 +1366,20 @@ async function ecranReglages() {
       <label class="etiquette">Clé publique (anon / publishable)</label>
       <input class="champ" id="cle" value="${esc(conf.cle)}" placeholder="sb_publishable_…">`}
       <button class="bouton large" id="enregistrer">Enregistrer</button>
+      <h2 class="section">Apparence</h2>
+      <div class="segments" id="theme">${[['auto', 'Automatique', 'comme le téléphone'], ['clair', 'Clair', ''], ['sombre', 'Sombre', '']].map(([v, n, d]) =>
+        `<button data-v="${v}" class="${(localStorage.getItem('instants-theme') || 'auto') === v ? 'actif' : ''}">${n}${d ? `<small>${d}</small>` : ''}</button>`).join('')}</div>
       <h2 class="section">Application</h2>
       <div class="option-ligne"><div><b>Version ${VERSION}</b><span>${natif ? 'Appli Android' : 'Version web (iPhone, ordinateur)'}</span></div>
         <button class="bouton petit secondaire" id="maj">Vérifier</button></div>
       <p class="aide petit">Les vidéos restent aussi sur ce téléphone. Pense à « Sauvegarder toutes les vidéos d'origine » (menu ⋯ d'un projet) de temps en temps : l'espace en ligne gratuit est limité à 1 Go.</p>
     </main>`;
   $('#maj').onclick = () => verifierMiseAJour(true);
+  $('#theme').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#theme button').forEach(x => x.classList.toggle('actif', x === b));
+    localStorage.setItem('instants-theme', b.dataset.v); appliquerTheme(b.dataset.v);
+  });
   $('#enregistrer').onclick = async () => {
     const v = $('#prenom').value.trim();
     if (v) { prenom = v; await local.reglages.ecrire('prenom', v); }
@@ -956,6 +1393,17 @@ async function ecranReglages() {
   };
 }
 
+
+// ---------- thème clair / sombre ----------
+// 'auto' suit le téléphone ; le choix est aussi lu dans index.html avant l'affichage (pas de flash).
+function appliquerTheme(choix = localStorage.getItem('instants-theme') || 'auto') {
+  if (choix === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = choix;
+  const sombre = choix === 'sombre' || (choix === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', sombre ? '#19181c' : '#f5f3f0');
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => appliquerTheme());
+appliquerTheme();
 
 // ---------- mises à jour ----------
 // Le site (iPhone) et l'APK lisent version.json en ligne ; si une version plus récente existe, un bandeau le propose.

@@ -169,7 +169,7 @@ export async function monter(clips, options = {}) {
   let sortie = 'film.mp4';
   if (options.musique?.blob) {
     progres(0.97, 'Ajout de la musique…');
-    sortie = await ajouterMusique(f, 'film.mp4', options.musique, options.modeMusique || 'melange', options.volumeMusique ?? 0.3);
+    sortie = await ajouterMusique(f, 'film.mp4', options.musique, options.modeMusique || 'melange', options.volumeMusique ?? 0.3, options.passages);
   }
   const data = await f.readFile(sortie);
   await f.deleteFile('film.mp4');
@@ -198,22 +198,50 @@ function extAudio(nom, mime) {
 }
 
 /**
- * Pose une musique sous le film : bouclée si elle est trop courte, coupée à la fin du film avec un fondu.
- * mode 'melange' : on entend encore les voix ; 'remplacer' : musique seule.
+ * Place la musique en un ou plusieurs passages dans le film.
+ * passages : [{ debut, fin, depuis, fondEntree, fondSortie }] en secondes ; debut / fin dans le film,
+ *   depuis = où commence la chanson ; null → la chanson du début à la fin du film (fondu de sortie de 2,5 s).
+ * mode 'melange' : on entend encore les voix ; 'remplacer' : le son des vidéos s'efface pendant les passages.
  * Seul le son est réencodé (l'image est copiée telle quelle, donc c'est rapide).
  */
-async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3) {
+export function passagesNets(passages, D) {
+  const ps = (passages?.length ? passages : [{ debut: 0, fin: D, depuis: 0, fondEntree: 0.4, fondSortie: Math.min(2.5, D / 3) }])
+    .map(x => ({ ...x, debut: Math.max(0, x.debut), fin: Math.min(D, x.fin ?? D) }))
+    .filter(x => x.fin - x.debut >= 0.2)
+    .map(x => {
+      const l = x.fin - x.debut;
+      let fe = Math.max(0, x.fondEntree || 0), fs = Math.max(0, x.fondSortie || 0);
+      if (fe + fs > l) { const k = l / (fe + fs); fe *= k; fs *= k; }
+      return { ...x, depuis: Math.max(0, x.depuis || 0), fondEntree: fe, fondSortie: fs };
+    });
+  return ps;
+}
+
+// Gain du son des vidéos en mode « musique seule » : 0 pendant un passage, avec les mêmes fondus.
+export function expressionEfface(ps) {
+  const termes = ps.map(x => `clip((t-${x.debut.toFixed(3)})/${Math.max(0.05, x.fondEntree).toFixed(3)},0,1)*clip((${x.fin.toFixed(3)}-t)/${Math.max(0.05, x.fondSortie).toFixed(3)},0,1)`);
+  return `1-min(1,${termes.join('+') || '0'})`;
+}
+
+async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passages = null) {
   const nom = 'musique.' + extAudio(musique.nom, musique.blob.type);
   await f.writeFile(nom, new Uint8Array(await musique.blob.arrayBuffer()));
   const D = await duree(f, film);
   if (!D) throw new Error('Durée du film illisible.');
-  const fondu = Math.min(2.5, D / 3);
-  const zic = `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${D.toFixed(3)},asetpts=PTS-STARTPTS,` +
-    `afade=t=in:st=0:d=0.4,afade=t=out:st=${Math.max(0, D - fondu).toFixed(3)}:d=${fondu.toFixed(3)}`;
-  const filtre = mode === 'remplacer'
-    ? `${zic},volume=1.0[a]`
-    : `${zic},volume=${volumeMusique.toFixed(2)}[m];[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.0[v];` +
-      `[v][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`;
+  const ps = passagesNets(passages, D);
+  if (!ps.length) { await f.deleteFile(nom); return film; }
+  const n = ps.length;
+  let filtre = `[1:a]${AUDIO_MIX}` + (n > 1 ? `,asplit=${n}${ps.map((_, k) => `[m${k}]`).join('')}` : '[m0]');
+  ps.forEach((x, k) => {
+    const l = x.fin - x.debut;
+    filtre += `;[m${k}]atrim=start=${x.depuis.toFixed(3)}:end=${(x.depuis + l).toFixed(3)},asetpts=PTS-STARTPTS` +
+      (x.fondEntree > 0.01 ? `,afade=t=in:st=0:d=${x.fondEntree.toFixed(3)}` : '') +
+      (x.fondSortie > 0.01 ? `,afade=t=out:st=${(l - x.fondSortie).toFixed(3)}:d=${x.fondSortie.toFixed(3)}` : '') +
+      `,adelay=delays=${Math.round(x.debut * 1000)}:all=1,volume=${volumeMusique.toFixed(2)}[p${k}]`;
+  });
+  filtre += n > 1 ? `;${ps.map((_, k) => `[p${k}]`).join('')}amix=inputs=${n}:duration=longest:dropout_transition=0:normalize=0[bus]` : ';[p0]anull[bus]';
+  const efface = mode === 'remplacer' ? `,volume='${expressionEfface(ps)}':eval=frame` : '';
+  filtre += `;[0:a]${AUDIO_MIX}${efface}[v];[v][bus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`;
   journal = [];
   const code = await f.exec(['-hide_banner', '-y', '-i', film, '-stream_loop', '-1', '-i', nom,
     '-filter_complex', filtre, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k',
@@ -222,6 +250,7 @@ async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3) {
   if (code !== 0) throw new Error('Musique illisible : ' + journal.slice(-4).join(' '));
   return 'avec_musique.mp4';
 }
+const AUDIO_MIX = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
 // Pour les tests : expose le moteur.
 export async function _moteur() { return charger(); }
