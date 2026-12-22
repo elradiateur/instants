@@ -1,0 +1,16 @@
+{
+  "name": "Instants",
+  "short_name": "Instants",
+  "description": "Filmer à plusieurs et monter les souvenirs de famille",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#141019",
+  "theme_color": "#141019",
+  "icons": [
+    { "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

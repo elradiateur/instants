@@ -1,0 +1,113 @@
+-- Instants : à coller une seule fois dans Supabase > SQL Editor > New query > Run.
+-- Prérequis : Authentication > Sign In / Providers > « Allow anonymous sign-ins » activé.
+
+create table if not exists public.projets (
+  id uuid primary key default gen_random_uuid(),
+  nom text not null check (char_length(nom) between 1 and 80),
+  code text not null unique,
+  cree_par uuid not null default auth.uid(),
+  cree_le timestamptz not null default now()
+);
+
+create table if not exists public.membres (
+  projet_id uuid not null references public.projets(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  prenom text not null check (char_length(prenom) between 1 and 40),
+  rejoint_le timestamptz not null default now(),
+  primary key (projet_id, user_id)
+);
+
+create table if not exists public.clips (
+  id uuid primary key,
+  projet_id uuid not null references public.projets(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  auteur text not null,
+  debut timestamptz not null,           -- heure de début de prise (UTC, corrigée sur l'horloge du serveur)
+  duree_ms integer not null check (duree_ms >= 0),
+  chemin text not null,                 -- chemin dans le bucket « clips »
+  mime text not null,
+  taille bigint not null,
+  heure_approx boolean not null default false,  -- true pour un clip importé depuis la galerie
+  cree_le timestamptz not null default now()
+);
+create index if not exists clips_projet_debut on public.clips (projet_id, debut);
+
+alter table public.projets enable row level security;
+alter table public.membres enable row level security;
+alter table public.clips enable row level security;
+
+create or replace function public.est_membre(p uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from membres where projet_id = p and user_id = auth.uid());
+$$;
+
+drop policy if exists "voir ses projets" on public.projets;
+create policy "voir ses projets" on public.projets for select using (public.est_membre(id));
+drop policy if exists "renommer son projet" on public.projets;
+create policy "renommer son projet" on public.projets for update using (cree_par = auth.uid());
+
+drop policy if exists "voir les membres" on public.membres;
+create policy "voir les membres" on public.membres for select using (public.est_membre(projet_id));
+drop policy if exists "changer son prénom" on public.membres;
+create policy "changer son prénom" on public.membres for update using (user_id = auth.uid());
+drop policy if exists "quitter un projet" on public.membres;
+create policy "quitter un projet" on public.membres for delete using (user_id = auth.uid());
+
+drop policy if exists "voir les clips" on public.clips;
+create policy "voir les clips" on public.clips for select using (public.est_membre(projet_id));
+drop policy if exists "ajouter ses clips" on public.clips;
+create policy "ajouter ses clips" on public.clips for insert
+  with check (user_id = auth.uid() and public.est_membre(projet_id));
+drop policy if exists "supprimer ses clips" on public.clips;
+create policy "supprimer ses clips" on public.clips for delete using (user_id = auth.uid());
+
+-- Heure du serveur : sert à corriger les horloges des téléphones pour trier les clips.
+create or replace function public.heure_serveur() returns timestamptz
+language sql stable as $$ select now(); $$;
+
+create or replace function public.creer_projet(p_nom text, p_prenom text)
+returns public.projets language plpgsql security definer set search_path = public as $$
+declare
+  alphabet text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  c text; i int; p projets;
+begin
+  if auth.uid() is null then raise exception 'non connecté'; end if;
+  loop
+    c := '';
+    for i in 1..6 loop c := c || substr(alphabet, 1 + floor(random() * length(alphabet))::int, 1); end loop;
+    exit when not exists (select 1 from projets where code = c);
+  end loop;
+  insert into projets (nom, code, cree_par) values (trim(p_nom), c, auth.uid()) returning * into p;
+  insert into membres (projet_id, user_id, prenom) values (p.id, auth.uid(), trim(p_prenom));
+  return p;
+end; $$;
+
+create or replace function public.rejoindre_projet(p_code text, p_prenom text)
+returns public.projets language plpgsql security definer set search_path = public as $$
+declare p projets;
+begin
+  if auth.uid() is null then raise exception 'non connecté'; end if;
+  select * into p from projets where code = upper(trim(p_code));
+  if not found then raise exception 'code inconnu'; end if;
+  insert into membres (projet_id, user_id, prenom) values (p.id, auth.uid(), trim(p_prenom))
+    on conflict (projet_id, user_id) do update set prenom = excluded.prenom;
+  return p;
+end; $$;
+
+grant execute on function public.creer_projet(text, text), public.rejoindre_projet(text, text),
+  public.heure_serveur(), public.est_membre(uuid) to authenticated;
+
+-- Stockage des vidéos : bucket privé, un dossier par projet, 50 Mo max par clip.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('clips', 'clips', false, 52428800)
+on conflict (id) do update set file_size_limit = excluded.file_size_limit, public = false;
+
+drop policy if exists "lire les vidéos du projet" on storage.objects;
+create policy "lire les vidéos du projet" on storage.objects for select
+  using (bucket_id = 'clips' and public.est_membre(((storage.foldername(name))[1])::uuid));
+drop policy if exists "envoyer ses vidéos" on storage.objects;
+create policy "envoyer ses vidéos" on storage.objects for insert
+  with check (bucket_id = 'clips' and public.est_membre(((storage.foldername(name))[1])::uuid));
+drop policy if exists "supprimer ses vidéos" on storage.objects;
+create policy "supprimer ses vidéos" on storage.objects for delete
+  using (bucket_id = 'clips' and owner_id = auth.uid()::text);

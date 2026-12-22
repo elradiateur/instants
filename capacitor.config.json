@@ -1,0 +1,6 @@
+{
+  "appId": "fr.elradiateur.instants",
+  "appName": "Instants",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

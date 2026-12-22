@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Test montage</title></head>
+<body>
+<pre id="log">…</pre>
+<video id="v" controls width="270"></video>
+<script type="module">
+import { monter } from './src/montage.js';
+const log = (t) => { document.getElementById('log').textContent += '\n' + t; };
+
+// Fabrique un clip de test : canvas animé (+ bip optionnel) enregistré par MediaRecorder
+async function clipTest(w, h, couleur, ms, avecSon, mime) {
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d');
+  const flux = cv.captureStream(30);
+  let ac;
+  if (avecSon) {
+    ac = new AudioContext(); const o = ac.createOscillator(); const d = ac.createMediaStreamDestination();
+    o.connect(d); o.start(); flux.addTrack(d.stream.getAudioTracks()[0]);
+  }
+  const rec = new MediaRecorder(flux, { mimeType: mime });
+  const parts = []; rec.ondataavailable = e => parts.push(e.data);
+  const t0 = performance.now(); rec.start(200);
+  await new Promise(r => { const tick = () => { const t = performance.now() - t0;
+    g.fillStyle = couleur; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.font = '40px sans-serif';
+    g.fillText(`${w}x${h} ${Math.round(t)}`, 20, h / 2);
+    if (t < ms) requestAnimationFrame(tick); else r(); }; tick(); });
+  await new Promise(r => { rec.onstop = r; rec.stop(); });
+  ac && ac.close();
+  return { blob: new Blob(parts, { type: mime }), mime };
+}
+
+try {
+  const mp4 = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1,mp4a') ? 'video/mp4;codecs=avc1,mp4a' : 'video/webm';
+  log('mp4 MediaRecorder : ' + mp4);
+  const a = await clipTest(640, 480, '#c33', 1500, true, 'video/webm;codecs=vp8,opus');
+  const b = await clipTest(360, 640, '#33c', 1500, false, mp4);
+  log(`clips : ${a.blob.size} o (webm, paysage, son) + ${b.blob.size} o (${b.mime}, portrait, muet)`);
+  const t = performance.now();
+  const film = await monter([a, b], { format: 'vertical', progres: (p, txt) => log(`${Math.round(p * 100)} % ${txt}`) });
+  log(`FILM OK ${film.size} o en ${Math.round(performance.now() - t)} ms`);
+  const v = document.getElementById('v'); v.src = URL.createObjectURL(film);
+  await new Promise(r => v.onloadedmetadata = r);
+  log(`durée ${v.duration.toFixed(2)} s, ${v.videoWidth}x${v.videoHeight}`);
+  window.RESULTAT = 'ok';
+} catch (e) { log('ERREUR ' + e.message); window.RESULTAT = 'erreur'; }
+</script>
+</body></html>
