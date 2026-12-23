@@ -36,5 +36,6 @@ export const I = {
   entree: t('<path d="M4 4v16"/><path d="M8 12h12M16 8l4 4-4 4"/>'),
   sortie: t('<path d="M20 4v16"/><path d="M4 12h11M11 8l4 4-4 4"/>'),
   telecharger: t('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
+  horloge: t('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   verrou: t('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
 };

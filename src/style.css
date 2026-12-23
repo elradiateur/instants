@@ -496,3 +496,14 @@ body.editeur { overflow: hidden; }
   background: rgba(255, 255, 255, .9); color: #2b2825; box-shadow: 0 2px 6px rgba(0, 0, 0, .18); }
 .tuile-retouche svg { width: 15px; height: 15px; }
 .tuile .pastille { top: 40px; }
+
+/* heure de prise (fiche d'un clip) */
+.ligne-heure { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin: 6px 0 10px; border: 0; border-radius: 18px;
+  background: var(--surface2); cursor: pointer; text-align: left; }
+.ligne-heure > svg { color: var(--accent); }
+.ligne-heure span { flex: 1; display: grid; line-height: 1.25; }
+.ligne-heure b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.ligne-heure small { color: var(--doux); font-size: .78rem; }
+.ligne-heure em { font-style: normal; font-weight: 800; font-size: .85rem; color: var(--accent-fort); }
+.h-decalages { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 14px; }
+input[type=datetime-local].champ { font-variant-numeric: tabular-nums; }

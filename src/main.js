@@ -5,6 +5,7 @@ import * as nuage from './nuage.js';
 import { Camera, dureeFichier } from './camera.js';
 import { partager, garderDansDocuments, natif as estNatif } from './fichiers.js';
 import { I } from './icones.js';
+import { heureDePrise } from './metadonnees.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 const MiseAJour = registerPlugin('MiseAJour');
 
@@ -327,9 +328,11 @@ function ficheClip(p, c, monUid) {
   if (!c) return;
   const moi = !c.userId || c.userId === monUid;
   const suppr = peutSupprimer(p, c, monUid);
+  const corrigible = !c.retire && (!p.distant || moi || p.montageLibre);
   boite(`<div class="apercu-cadre"><video class="apercu" controls autoplay playsinline ${c.miniature ? `poster="${c.miniature}"` : ''}></video></div>
     <div class="fiche-entete">${avatar(c.auteur)}<div><b>${esc(c.auteur)}</b>
       <span>${esc(jourLong(c.debut))} à ${heureSec(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''} · ${dureeTxt(c.dureeMs)}</span></div></div>
+    ${corrigible ? `<button class="ligne-heure" data-a="heure">${I.horloge}<span><b>${heureSec(c.debut)}</b><small>${esc(origineHeure(c))}</small></span><em>Modifier l'heure</em></button>` : ''}
     ${c.retire ? `<p class="aide">Ce clip a été retiré du projet par quelqu'un d'autre. Ta vidéo d'origine est gardée sur ce téléphone.</p>
       <button class="bouton large" data-a="remettre">${I.remettre} Le remettre dans le projet</button>`
     : `<a class="bouton large" href="#/p/${p.id}/video/${c.id}" data-a="retoucher">${I.ciseaux} Retoucher cette vidéo</a>
@@ -338,6 +341,7 @@ function ficheClip(p, c, monUid) {
     ${!suppr ? `<p class="aide petit">${I.verrou} Seul·e ${esc(c.auteur)} peut supprimer ce clip, sauf si le créateur du projet active le « montage libre ».</p>` : ''}
     ${!moi && suppr && p.distant && !c.retire ? `<p class="aide petit">Montage libre : ${esc(c.auteur)} gardera sa vidéo d'origine sur son téléphone.</p>` : ''}`, async (f, fermer) => {
     $('[data-a=retoucher]', f) && ($('[data-a=retoucher]', f).onclick = () => fermer());
+    $('[data-a=heure]', f) && ($('[data-a=heure]', f).onclick = () => { fermer(); modifierHeure(p, c, monUid); });
     $('[data-a=film]', f) && ($('[data-a=film]', f).onclick = async () => {
       c.horsFilm = !c.horsFilm; await local.clips.ecrire(c); fermer(); rafraichir?.();
       toast(c.horsFilm ? 'Ce clip ne sera pas dans le film (sur ce téléphone)' : 'Clip remis dans le film');
@@ -359,10 +363,10 @@ function ficheClip(p, c, monUid) {
   }, 'fiche');
 }
 
-async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false }) {
+async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false, importe = false, sourceHeure = null }) {
   const c = {
     id: local.uuid(), projetId: p.id, debut, dureeMs, mime, taille: blob.size, auteur: prenom,
-    userId: await nuage.monId(), heureApprox, blob, envoye: false, chemin: null, miniature: null,
+    userId: await nuage.monId(), heureApprox, blob, envoye: false, chemin: null, miniature: null, importe, sourceHeure,
   };
   c.miniature = await miniature(blob); // avant l'envoi : les autres verront la vignette
   await local.clips.ecrire(c);
@@ -372,17 +376,65 @@ async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false 
 }
 
 async function importer(p, fichiers) {
-  let n = 0;
+  let n = 0, approx = 0;
   for (const f of fichiers) {
     if (f.size > 50 * 1024 * 1024 && p.distant) { toast(`« ${f.name} » dépasse 50 Mo : raccourcis-le avant de l'importer.`, 5000); continue; }
     const dureeMs = await dureeFichier(f);
     if (!dureeMs) { toast(`« ${f.name} » n'est pas une vidéo lisible ici.`); continue; }
-    const debut = (f.lastModified || Date.now()) - dureeMs; // la date du fichier ≈ fin de la prise
-    await ajouterClip(p, { blob: f, mime: f.type || 'video/mp4', debut, dureeMs, heureApprox: true });
-    n++;
+    // l'heure inscrite par le téléphone ou l'appareil photo ; à défaut la date du fichier (≈ fin de la prise)
+    const lu = await heureDePrise(f, dureeMs);
+    const debut = lu ? lu.debut : (f.lastModified || Date.now()) - dureeMs;
+    await ajouterClip(p, { blob: f, mime: f.type || 'video/mp4', debut, dureeMs, heureApprox: !lu, importe: true, sourceHeure: lu ? lu.source : 'fichier' });
+    n++; if (!lu) approx++;
   }
-  if (n) toast(`${pluriel(n, 'vidéo')} ajoutée${n > 1 ? 's' : ''} · heure approximative ≈`);
+  if (n) toast(`${pluriel(n, 'vidéo')} ajoutée${n > 1 ? 's' : ''} · ${!approx ? "heure lue dans la vidéo" : approx === n ? 'heure approximative ≈ : touche une vidéo pour la corriger' : `heure approximative pour ${approx} : touche-la pour la corriger`}`, 4500);
   rafraichir?.();
+}
+
+function origineHeure(c) {
+  if (c.heureLocale) return 'corrigée sur ce téléphone seulement';
+  return { iphone: "lue dans la vidéo (iPhone)", video: 'lue dans la vidéo', fichier: 'approximative : date du fichier', manuelle: 'corrigée à la main' }[c.sourceHeure]
+    || (c.heureApprox ? 'approximative' : c.importe ? 'lue dans la vidéo' : 'filmée avec Instants');
+}
+
+// Corriger l'heure de prise (vidéo importée, appareil photo mal réglé…). Avec l'option de décaler d'autant ses autres vidéos importées.
+async function modifierHeure(p, c, monUid) {
+  const versChamp = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  const tous = (await local.clips.duProjet(p.id)).filter(x => !x.retire);
+  const miens = (x) => !p.distant || !x.userId || x.userId === monUid || p.montageLibre;
+  const autres = tous.filter(x => x.id !== c.id && x.auteur === c.auteur && (x.importe || x.heureApprox) && miens(x));
+  boite(`<h2>Heure de la prise</h2>
+    <p class="aide">Clip de ${esc(c.auteur)} · heure ${esc(origineHeure(c))}. Les vidéos du film sont rangées dans l'ordre de leur heure.</p>
+    <input type="datetime-local" step="1" class="champ" id="h-val" value="${versChamp(c.debut)}">
+    <div class="h-decalages">${[['-3600', '−1 h'], ['-60', '−1 min'], ['60', '+1 min'], ['3600', '+1 h']].map(([v, n]) => `<button class="puce" data-dec="${v}">${n}</button>`).join('')}</div>
+    ${autres.length ? `<label class="option-ligne"><div><b>Décaler aussi ${autres.length > 1 ? `les ${autres.length} autres vidéos` : "l'autre vidéo"}</b><span>importée${autres.length > 1 ? 's' : ''} par ${esc(c.auteur)}, du même écart (appareil photo pas à l'heure)</span></div>
+      <span class="interrupteur"><input type="checkbox" id="h-tous"><i></i></span></label>` : ''}
+    <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button><button class="bouton" data-a="oui">Enregistrer</button></div>`, (f, fermer) => {
+    const champ = $('#h-val', f);
+    $$('[data-dec]', f).forEach(b => b.onclick = () => {
+      const t = new Date(champ.value).getTime();
+      if (Number.isFinite(t)) champ.value = versChamp(t + Number(b.dataset.dec) * 1000);
+    });
+    $('[data-a=non]', f).onclick = fermer;
+    $('[data-a=oui]', f).onclick = async () => {
+      const t = new Date(champ.value).getTime();
+      if (!Number.isFinite(t)) return toast("Cette heure n'est pas valable");
+      const ecart = t - c.debut;
+      if (!ecart) return fermer();
+      const cibles = [c, ...($('#h-tous', f)?.checked ? autres : [])];
+      for (const x of cibles) {
+        x.debut += ecart; x.heureApprox = false; x.sourceHeure = 'manuelle'; x.heureLocale = false;
+        if (p.distant && x.envoye) x.heureAEnvoyer = true;
+        await local.clips.ecrire(x);
+      }
+      // un ordre choisi à la main ne doit pas garder ces vidéos à leur ancienne place : elles reprennent celle de leur heure
+      const ordre = await local.reglages.lire('ordre:' + p.id, null);
+      if (ordre) await local.reglages.ecrire('ordre:' + p.id, ordre.filter(id => !cibles.some(x => x.id === id)));
+      fermer(); rafraichir?.();
+      toast(cibles.length > 1 ? `${pluriel(cibles.length, 'vidéo')} décalée${cibles.length > 1 ? 's' : ''}` : 'Heure modifiée');
+      if (p.distant) nuage.envoyerEnAttente(() => rafraichir?.());
+    };
+  });
 }
 
 function menuProjet(p, monUid) {

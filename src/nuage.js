@@ -89,6 +89,14 @@ export async function envoyer(clip) {
   await clipsLocaux.ecrire(clip);
 }
 
+// Nouvelle heure de prise d'un clip déjà en ligne. false si le serveur refuse (pas le droit, ou serveur pas encore à jour).
+export async function corrigerHeure(clip) {
+  const { data, error } = await sb.from('clips').update({ debut: new Date(clip.debut).toISOString(), heure_approx: !!clip.heureApprox })
+    .eq('id', clip.id).select('id');
+  if (error && !/permission|denied|policy/i.test(error.message)) throw erreur(error);
+  return !error && data.length > 0;
+}
+
 // Envoie tout ce qui attend (appelé au démarrage, au retour du réseau, après chaque prise).
 let enCours = false;
 export async function envoyerEnAttente(surChangement) {
@@ -98,6 +106,14 @@ export async function envoyerEnAttente(surChangement) {
     for (const p of await projetsLocaux.tous()) {
       if (!p.distant) continue;
       for (const c of await clipsLocaux.duProjet(p.id)) {
+        if (c.envoye && c.heureAEnvoyer) {
+          try {
+            const ok = await corrigerHeure(c);
+            c.heureAEnvoyer = false; c.heureLocale = !ok; // refusé : l'heure reste corrigée sur ce téléphone seulement
+            await clipsLocaux.ecrire(c); surChangement?.();
+          } catch (e) { console.warn('heure', e); return; }
+          continue;
+        }
         if (c.envoye || !c.blob || c.echec) continue;
         try { await envoyer(c); surChangement?.(); }
         catch (e) {
@@ -137,7 +153,12 @@ export async function recevoir(projet, prenom) {
     distants.add(r.id);
     const l = locaux.get(r.id);
     if (l) {
-      if (!l.miniature && r.miniature) { l.miniature = r.miniature; await clipsLocaux.ecrire(l); }
+      let change = false;
+      if (!l.miniature && r.miniature) { l.miniature = r.miniature; change = true; }
+      // heure corrigée par quelqu'un d'autre (sauf si on a nous-mêmes une correction en attente)
+      const d = new Date(r.debut).getTime();
+      if (!l.heureAEnvoyer && !l.heureLocale && Math.abs(d - l.debut) > 1) { l.debut = d; l.heureApprox = r.heure_approx; l.sourceHeure = 'manuelle'; change = true; }
+      if (change) await clipsLocaux.ecrire(l);
       continue;
     }
     await clipsLocaux.ecrire({
