@@ -544,3 +544,9 @@ input[type=datetime-local].champ { font-variant-numeric: tabular-nums; }
 .ed-clip.souleve { z-index: 60 !important; box-shadow: var(--ombre-forte); opacity: .92; }
 .ed-insertion { position: absolute; top: -6px; bottom: -6px; width: 4px; margin-left: -2px; border-radius: 4px; background: var(--accent); z-index: 55;
   box-shadow: 0 0 0 3px var(--accent-doux); pointer-events: none; }
+
+/* curseur du son d'une vidéo */
+.curseur-son { grid-template-columns: auto 1fr auto; padding: 6px 16px 6px 6px; }
+.curseur-son .icone { background: var(--surface); color: var(--accent); }
+.curseur .icone svg, .curseur > span svg { width: 16px; height: 16px; }
+.curseur > span { display: inline-flex; align-items: center; gap: 6px; }

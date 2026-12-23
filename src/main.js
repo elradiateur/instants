@@ -633,6 +633,7 @@ async function ecranLecture(id) {
 // ---------- montage avancé ----------
 const VOLUMES = [{ v: 0, n: 'Muet' }, { v: 0.35, n: 'Faible' }, { v: 1, n: 'Normal' }, { v: 1.6, n: 'Fort' }];
 const dureeEff = (c) => Math.max(0, (c.coupeFin ?? c.dureeMs) - (c.coupeDebut || 0));
+const texteVolume = (v) => v === 0 ? 'Muet' : `${Math.round(v * 100)} %`;
 const volNom = (v) => (VOLUMES.reduce((a, b) => Math.abs(b.v - (v ?? 1)) < Math.abs(a.v - (v ?? 1)) ? b : a)).n;
 const mixageDefaut = { mode: 'melange', volume: 0.3 };
 
@@ -647,7 +648,7 @@ function blocMusique(musique, mixage) {
       <div class="segments" data-nom="mode">
         <button data-v="melange" class="${mixage.mode !== 'remplacer' ? 'actif' : ''}">Sous les voix<small>on entend aussi les vidéos</small></button>
         <button data-v="remplacer" class="${mixage.mode === 'remplacer' ? 'actif' : ''}">Musique seule<small>le son des vidéos s'efface</small></button></div>
-      <label class="curseur"><span>Volume de la musique</span><input type="range" min="5" max="100" step="5" value="${Math.round(mixage.volume * 100)}" class="m-volume"><b class="m-volume-val">${Math.round(mixage.volume * 100)} %</b></label>
+      <label class="curseur"><span>${I.musique} Volume</span><input type="range" min="0" max="150" step="5" value="${Math.round(mixage.volume * 100)}" class="m-volume"><b class="m-volume-val">${Math.round(mixage.volume * 100)} %</b></label>
     </div>`;
 }
 
@@ -755,7 +756,7 @@ function passagesEffectifs(mixage, total) {
     const depuis = x.suite ? finChanson : Math.max(0, x.depuis || 0);
     let fe = Math.max(0, x.fondEntree || 0), fs = Math.max(0, x.fondSortie || 0);
     if (fe + fs > fin - debut) { const r = (fin - debut) / (fe + fs); fe *= r; fs *= r; }
-    res.push({ k: x.k, debut, fin, depuis, fondEntree: fe, fondSortie: fs, suite: !!x.suite });
+    res.push({ k: x.k, debut, fin, depuis, fondEntree: fe, fondSortie: fs, suite: !!x.suite, volume: x.volume ?? 1 });
     finChanson = depuis + (fin - debut);
   });
   return res;
@@ -946,6 +947,7 @@ async function ecranMontage(id, seul = null) {
     E.lecture = false; cancelAnimationFrame(raf);
     va.pause(); vb.pause(); audio.pause();
     E.urls.forEach(u => URL.revokeObjectURL(u)); if (urlMusique) URL.revokeObjectURL(urlMusique);
+    try { ctxAudio?.close(); } catch (_) {}
     document.body.classList.remove('editeur');
   };
 
@@ -965,7 +967,24 @@ async function ecranMontage(id, seul = null) {
     if (etat.mixage.mode !== 'remplacer' || !etat.musique) return 1;
     return 1 - Math.min(1, passagesEffectifs(etat.mixage, E.chrono.total).reduce((s, x) => s + (t > x.debut && t < x.fin ? gainPassage(x, t) : 0), 0));
   };
-  const reglerSon = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; el.volume = Math.max(0, Math.min(1, vol) * effaceVideo(t)); };
+  // Un navigateur ne joue pas une vidéo au-delà de 100 % : on passe par un gain Web Audio dès que c'est possible.
+  let ctxAudio = null; const gains = new Map();
+  const activerGains = async () => {
+    try {
+      ctxAudio = ctxAudio || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctxAudio.state !== 'running') await ctxAudio.resume();
+      if (ctxAudio.state !== 'running') return; // pas encore permis : on reste à 100 % maximum
+      for (const el of [va, vb, audio]) if (!gains.has(el)) {
+        const g = ctxAudio.createGain(); ctxAudio.createMediaElementSource(el).connect(g).connect(ctxAudio.destination); gains.set(el, g);
+      }
+    } catch (e) { console.warn('son', e); }
+  };
+  const volumeDe = (el, v) => {
+    v = Math.max(0, v);
+    const g = gains.get(el);
+    if (g) { el.volume = 1; g.gain.value = v; } else el.volume = Math.min(1, v);
+  };
+  const reglerSon = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; volumeDe(el, vol * effaceVideo(t)); };
   const synchroMusique = () => {
     if (!etat.musique || !E.lecture) { if (!audio.paused) audio.pause(); return; }
     const x = passagesEffectifs(etat.mixage, E.chrono.total).find(x => E.t >= x.debut && E.t < x.fin);
@@ -973,7 +992,7 @@ async function ecranMontage(id, seul = null) {
     let voulu = x.depuis + (E.t - x.debut);
     if (audio.duration > 0 && isFinite(audio.duration)) voulu %= audio.duration;
     if (Math.abs(audio.currentTime - voulu) > 0.3) audio.currentTime = voulu;
-    audio.volume = Math.max(0, Math.min(1, etat.mixage.volume * gainPassage(x, E.t)));
+    volumeDe(audio, etat.mixage.volume * (x.volume ?? 1) * gainPassage(x, E.t));
     if (audio.paused) audio.play().catch(() => {});
   };
 
@@ -1066,6 +1085,7 @@ async function ecranMontage(id, seul = null) {
   const jouer = async () => {
     if (!E.chrono.morceaux.length) return;
     if (E.t >= E.chrono.total - 0.1 || E.t < 0) E.t = 0;
+    await activerGains();
     await montrer(E.t);
     E.lecture = true; $('#ed-play').innerHTML = I.pause; $('#ed-play').classList.add('en-lecture');
     actif.el.play().catch(() => {});
@@ -1328,7 +1348,8 @@ async function ecranMontage(id, seul = null) {
         <span class="pell-poignee g" data-p="g"></span><span class="pell-poignee d" data-p="d"></span></div>
       ${seul ? '' : '<div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>'}</div>
       <div class="etiquette">Son de la vidéo</div>
-      <div class="segments" id="pc-vol">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
+      <div class="curseur curseur-son"><button class="icone petit" id="pc-muet" aria-label="Couper le son">${(c.volume ?? 1) === 0 ? I.sonCoupe : I.son}</button>
+        <input type="range" id="pc-vol" min="0" max="2" step="0.05" value="${c.volume ?? 1}"><b id="pc-vol-v">${texteVolume(c.volume ?? 1)}</b></div>
       <div class="ed-actions" ${seul ? 'hidden' : ''}>
         <button id="pc-avant" ${!m || m.i === 0 ? 'disabled' : ''}>${I.retour}Avant</button>
         <button id="pc-apres" ${!m || m.i === M.length - 1 ? 'disabled' : ''}><span class="tourne">${I.retour}</span>Après</button>
@@ -1383,11 +1404,19 @@ async function ecranMontage(id, seul = null) {
       } catch (_) {}
     })();
     $('#pc-sanscoupe').onclick = async () => { c.coupeDebut = 0; c.coupeFin = null; await local.clips.ecrire(c); peindre(); dessinerFrise(); if (seul) allerA(0); };
-    $('#pc-vol').addEventListener('click', async (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      $$('button', $('#pc-vol')).forEach(x => x.classList.toggle('actif', x === b));
-      c.volume = Number(b.dataset.v); await local.clips.ecrire(c); dessinerFrise();
-    });
+    let avantMuet = (c.volume ?? 1) || 1;
+    const regler = async (v, enregistrer = true) => {
+      c.volume = Math.round(v * 20) / 20; if (c.volume > 0) avantMuet = c.volume;
+      $('#pc-vol').value = c.volume; $('#pc-vol-v').textContent = texteVolume(c.volume);
+      $('#pc-muet').innerHTML = c.volume === 0 ? I.sonCoupe : I.son;
+      if (enregistrer) { await local.clips.ecrire(c); dessinerFrise(); }
+    };
+    $('#pc-vol').oninput = (e) => regler(Number(e.target.value), false); // pendant la lecture, on entend le changement tout de suite
+    $('#pc-vol').onchange = async (e) => {
+      await regler(Number(e.target.value));
+      if (!E.lecture) { const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); if (m2) { allerA(Math.max(m2.debut, Math.min(E.t, m2.debut + m2.duree - 1.5))); jouer(); } }
+    };
+    $('#pc-muet').onclick = () => regler(c.volume === 0 ? avantMuet : 0);
     const bouger = async (d) => {
       const f = film(), i = f.indexOf(c), autre = f[i + d]; if (!autre) return;
       const a = clips.indexOf(c), z = clips.indexOf(autre);
@@ -1423,6 +1452,7 @@ async function ecranMontage(id, seul = null) {
       <div class="option-ligne"><div><b>${I.remettre} Reprendre la chanson</b><span>là où elle s'était arrêtée au passage d'avant</span></div>
         <label class="interrupteur"><input type="checkbox" id="pm-suite" ${x.suite ? 'checked' : ''} ${ps.indexOf(x) === 0 ? 'disabled' : ''}><i></i></label></div>
       <label class="curseur" ${x.suite ? 'hidden' : ''} id="pm-depuis-l"><span>Début dans la chanson</span><input type="range" id="pm-depuis" min="0" max="${Math.max(1, dureeChanson - 1).toFixed(1)}" step="0.5" value="${x.depuis}"><b id="pm-depuis-v">${tempsTxt(x.depuis)}</b></label>
+      <label class="curseur"><span>Volume du passage</span><input type="range" id="pm-vol" min="0" max="2" step="0.05" value="${x.volume ?? 1}"><b id="pm-vol-v">${Math.round((x.volume ?? 1) * 100)} %</b></label>
       <label class="curseur"><span>Fondu d'entrée</span><input type="range" id="pm-fe" min="0" max="5" step="0.1" value="${x.fondEntree}"><b id="pm-fe-v">${dixiemes(x.fondEntree * 1000)}</b></label>
       <label class="curseur"><span>Fondu de sortie</span><input type="range" id="pm-fs" min="0" max="5" step="0.1" value="${x.fondSortie}"><b id="pm-fs-v">${dixiemes(x.fondSortie * 1000)}</b></label>
       <button class="bouton large discret" id="pm-tout">Voir toute la musique</button>` : `
@@ -1487,6 +1517,7 @@ async function ecranMontage(id, seul = null) {
     curseur('pm-depuis', 'depuis', tempsTxt);
     curseur('pm-fe', 'fondEntree', (v) => dixiemes(v * 1000));
     curseur('pm-fs', 'fondSortie', (v) => dixiemes(v * 1000));
+    curseur('pm-vol', 'volume', (v) => `${Math.round(v * 100)} %`);
   };
   const materialiser = () => { if (!etat.mixage.passages) etat.mixage.passages = [passageDefaut(E.chrono.total)]; };
 

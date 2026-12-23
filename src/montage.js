@@ -240,7 +240,7 @@ async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passa
     filtre += `;[m${k}]atrim=start=${x.depuis.toFixed(3)}:end=${(x.depuis + l).toFixed(3)},asetpts=PTS-STARTPTS` +
       (x.fondEntree > 0.01 ? `,afade=t=in:st=0:d=${x.fondEntree.toFixed(3)}` : '') +
       (x.fondSortie > 0.01 ? `,afade=t=out:st=${(l - x.fondSortie).toFixed(3)}:d=${x.fondSortie.toFixed(3)}` : '') +
-      `,adelay=delays=${Math.round(x.debut * 1000)}:all=1,volume=${volumeMusique.toFixed(2)}[p${k}]`;
+      `,adelay=delays=${Math.round(x.debut * 1000)}:all=1,volume=${(volumeMusique * (x.volume ?? 1)).toFixed(3)}[p${k}]`;
   });
   filtre += n > 1 ? `;${ps.map((_, k) => `[p${k}]`).join('')}amix=inputs=${n}:duration=longest:dropout_transition=0:normalize=0[bus]` : ';[p0]anull[bus]';
   const efface = mode === 'remplacer' ? `,volume='${expressionEfface(ps)}':eval=frame` : '';
