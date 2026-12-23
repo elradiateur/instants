@@ -550,3 +550,9 @@ input[type=datetime-local].champ { font-variant-numeric: tabular-nums; }
 .curseur-son .icone { background: var(--surface); color: var(--accent); }
 .curseur .icone svg, .curseur > span svg { width: 16px; height: 16px; }
 .curseur > span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* zoom pendant qu'on filme */
+.camera #vue { transform-origin: 50% 50%; transition: transform .06s linear; }
+.zoom-camera { position: absolute; left: 50%; bottom: 210px; transform: translateX(-50%); padding: 6px 12px; border-radius: 99px;
+  background: rgba(0, 0, 0, .45); color: #fff; font-weight: 700; font-size: 15px; backdrop-filter: blur(8px); pointer-events: none; }
+.camera { touch-action: none; overflow: hidden; }

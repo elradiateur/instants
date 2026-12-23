@@ -539,7 +539,8 @@ async function ecranCamera(id) {
           <svg class="anneau" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg><span></span></button>
         <a class="fini" href="#/p/${id}" id="fini" hidden>${I.coche}</a>
       </div>
-      <p class="consigne" id="consigne">Maintiens pour filmer</p></div>
+      <p class="consigne" id="consigne">Maintiens pour filmer · glisse vers le haut pour zoomer</p></div>
+    <div class="zoom-camera" id="zoom" hidden></div>
     <div class="erreur" id="erreur" hidden></div></div>`;
   camera = new Camera($('#vue'));
   let n = 0, minuterie = null, bloque = false;
@@ -577,11 +578,36 @@ async function ecranCamera(id) {
     const d = $('#derniere'); d.style.backgroundImage = c.miniature ? `url(${c.miniature})` : ''; d.textContent = n; d.classList.add('vu');
     $('#fini').hidden = false;
   };
-  rec.addEventListener('pointerdown', (e) => { rec.setPointerCapture?.(e.pointerId); debut(e); });
-  rec.addEventListener('pointerup', fin);
-  rec.addEventListener('pointercancel', fin);
+  // Zoom façon Snap : en gardant le doigt sur le bouton, on le glisse vers le haut ; ou on pince l'écran à deux doigts.
+  const pastille = $('#zoom'); let cacher = null;
+  const montrerZoom = (z) => {
+    pastille.hidden = false; pastille.textContent = `${z.toFixed(1).replace('.', ',')}×`;
+    clearTimeout(cacher); cacher = setTimeout(() => { if (camera.z <= 1.01) pastille.hidden = true; }, 1200);
+  };
+  let glisse = null;
+  rec.addEventListener('pointerdown', (e) => { rec.setPointerCapture?.(e.pointerId); glisse = { y: e.clientY, z: camera.z }; debut(e); });
+  rec.addEventListener('pointermove', (e) => {
+    if (!glisse) return;
+    const monte = glisse.y - e.clientY; // en pixels, vers le haut
+    if (Math.abs(monte) < 12 && camera.z === glisse.z) return;
+    const course = window.innerHeight * 0.45; // monter de presque la moitié de l'écran = zoom maximum
+    montrerZoom(camera.zoomer(glisse.z + Math.max(-glisse.z, monte - 12) / course * (camera.zMax - 1)));
+  });
+  const lacher = () => { glisse = null; fin(); };
+  rec.addEventListener('pointerup', lacher);
+  rec.addEventListener('pointercancel', lacher);
+  let pince = null;
+  const ecart = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const ecran = $('.camera');
+  ecran.addEventListener('touchstart', (e) => { if (e.touches.length === 2) pince = { d: ecart(e.touches), z: camera.z }; }, { passive: true });
+  ecran.addEventListener('touchmove', (e) => {
+    if (!pince || e.touches.length < 2) return;
+    e.preventDefault();
+    montrerZoom(camera.zoomer(pince.z * ecart(e.touches) / pince.d));
+  }, { passive: false });
+  ecran.addEventListener('touchend', (e) => { if (e.touches.length < 2) pince = null; });
   rec.addEventListener('contextmenu', (e) => e.preventDefault());
-  $('#tourner').onclick = async () => { if (!camera.rec) try { await camera.retourner(); } catch (e) { toast(e.message); } };
+  $('#tourner').onclick = async () => { if (!camera.rec) try { await camera.retourner(); pastille.hidden = true; } catch (e) { toast(e.message); } };
 }
 
 async function ecranLecture(id) {
@@ -1691,9 +1717,8 @@ async function creerFilm(p, seul = null, avecFilm = false) {
         <button data-v="vertical" class="actif"><span class="forme v"></span>Vertical<small>téléphone, stories</small></button>
         <button data-v="horizontal"><span class="forme h"></span>Horizontal<small>télé, ordinateur</small></button></div>
       <div class="etiquette">Qualité</div>
-      <div class="segments" data-nom="qualite">
-        <button data-v="normale" class="actif">HD<small>plus beau</small></button>
-        <button data-v="rapide">Rapide<small>plus léger</small></button></div>`;
+      <div class="segments" data-nom="qualite">${[['max', 'Full HD', 'le plus net'], ['normale', 'HD', 'plus rapide'], ['rapide', 'Léger', 'pour envoyer']].map(([v, n, d]) =>
+        `<button data-v="${v}" class="${(localStorage.getItem('instants-qualite') || 'max') === v ? 'actif' : ''}">${n}<small>${d}</small></button>`).join('')}</div>`;
   const choix = await new Promise((ok) => {
     boite(seul ? `<h2>Exporter la vidéo</h2>
       <p class="aide">Vidéo de ${esc(dansFilm[0].auteur)} · ${dureeTxt(dureeEff(dansFilm[0]))}${reglages ? ' · retouchée' : ''}</p>
@@ -1726,7 +1751,7 @@ async function creerFilm(p, seul = null, avecFilm = false) {
       const val = (nom) => $(`.segments[data-nom=${nom}] .actif`, f).dataset.v;
       $('.lien-montage', f) && ($('.lien-montage', f).onclick = () => { fe(); ok(null); });
       $('[data-a=non]', f).onclick = () => { fe(); ok(null); };
-      $('[data-a=oui]', f).onclick = () => { fe(); ok({ format: val('format'), qualite: val('qualite') }); };
+      $('[data-a=oui]', f).onclick = () => { fe(); localStorage.setItem('instants-qualite', val('qualite')); ok({ format: val('format'), qualite: val('qualite') }); };
     });
   });
   if (!choix) return;
@@ -1777,6 +1802,9 @@ async function ecranReglages() {
       <label class="etiquette">Clé publique (anon / publishable)</label>
       <input class="champ" id="cle" value="${esc(conf.cle)}" placeholder="sb_publishable_…">`}
       <button class="bouton large" id="enregistrer">Enregistrer</button>
+      <h2 class="section">Qualité de tournage</h2>
+      <div class="segments" id="tournage">${[['fullhd', 'Full HD', 'le plus beau'], ['hd', 'HD', 'prend 2× moins de place']].map(([v, n, d]) =>
+        `<button data-v="${v}" class="${(localStorage.getItem('instants-tournage') || 'fullhd') === v ? 'actif' : ''}">${n}<small>${d}</small></button>`).join('')}</div>
       <h2 class="section">Apparence</h2>
       <div class="segments" id="theme">${[['auto', 'Automatique', 'comme le téléphone'], ['clair', 'Clair', ''], ['sombre', 'Sombre', '']].map(([v, n, d]) =>
         `<button data-v="${v}" class="${(localStorage.getItem('instants-theme') || 'auto') === v ? 'actif' : ''}">${n}${d ? `<small>${d}</small>` : ''}</button>`).join('')}</div>
@@ -1788,6 +1816,11 @@ async function ecranReglages() {
       <p class="aide petit">Les vidéos restent aussi sur ce téléphone. Pense à « Sauvegarder toutes les vidéos d'origine » (menu ⋯ d'un projet) de temps en temps : l'espace en ligne gratuit est limité à 1 Go.</p>
     </main>`;
   $('#maj').onclick = () => verifierMiseAJour(true);
+  $('#tournage').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#tournage button').forEach(x => x.classList.toggle('actif', x === b));
+    localStorage.setItem('instants-tournage', b.dataset.v);
+  });
   $('#theme').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     $$('#theme button').forEach(x => x.classList.toggle('actif', x === b));

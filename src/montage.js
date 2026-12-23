@@ -43,7 +43,9 @@ export function transitionEffective(type, graine = '') {
   return AU_HASARD[Math.abs(h) % AU_HASARD.length];
 }
 
-const ENCODAGE = (rapide) => ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', rapide ? '28' : '24',
+// rapide = léger et vite ; normale = HD ; max = Full HD, plus net mais plus long à fabriquer.
+const REGLAGES = { rapide: ['ultrafast', '26'], normale: ['superfast', '21'], max: ['superfast', '21'] };
+const ENCODAGE = (q) => ['-c:v', 'libx264', '-preset', REGLAGES[q][0], '-crf', REGLAGES[q][1],
   '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'];
 const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
@@ -52,7 +54,7 @@ const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
  *          transition?: string}[]} clips  dans l'ordre du film
  *   volume : 0 muet … 1 normal … 1.6 fort ; coupeDebut / coupeFin en ms dans le clip
  *   transition : effet vers le clip SUIVANT (aucune, fondu, noir, blanc, glisser, balayage, cercle, zoom)
- * @param {{format?: 'vertical'|'horizontal', qualite?: 'normale'|'rapide', dureeTransition?: number,
+ * @param {{format?: 'vertical'|'horizontal', qualite?: 'rapide'|'normale'|'max', dureeTransition?: number,
  *          progres?: (p:number, texte:string)=>void}} options  dureeTransition en secondes (0,7 par défaut)
  * @returns {Promise<Blob>} vidéo mp4
  *
@@ -63,10 +65,9 @@ export async function monter(clips, options = {}) {
   const progres = options.progres || (() => {});
   progres(0, 'Chargement du moteur de montage…');
   const f = await charger();
-  const rapide = options.qualite === 'rapide';
-  const [L, H] = options.format === 'horizontal'
-    ? (rapide ? [960, 540] : [1280, 720])
-    : (rapide ? [540, 960] : [720, 1280]);
+  const q = REGLAGES[options.qualite] ? options.qualite : 'normale';
+  const [l, h] = { rapide: [960, 540], normale: [1280, 720], max: [1920, 1080] }[q];
+  const [L, H] = options.format === 'horizontal' ? [l, h] : [h, l];
   const Td = Math.max(0.2, Math.min(2, options.dureeTransition ?? 0.7));
   const effet = (i) => i < clips.length - 1 ? TRANSITIONS[transitionEffective(clips[i].transition || 'aucune', `${clips[i].id}>${clips[i + 1].id}`)] : null;
   const longueur = (c) => {
@@ -99,7 +100,7 @@ export async function monter(clips, options = {}) {
     const coupe = (x, n) => `trim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},setpts=PTS-STARTPTS[${n}]`;
     const acoupe = (x, n) => `atrim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},asetpts=PTS-STARTPTS[${n}]`;
     const k = parts.length;
-    let filtre = `[0:v]scale=${L}:${H}:force_original_aspect_ratio=decrease,` +
+    let filtre = `[0:v]scale=${L}:${H}:force_original_aspect_ratio=decrease${q === 'rapide' ? '' : ':flags=lanczos'},` +
       `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS` +
       (finClip ? ',tpad=stop_mode=clone:stop_duration=1' : '') + // dernière image tenue si la vidéo finit un peu avant sa durée
       (k > 1 ? `,split=${k}${parts.map((_, j) => `[vs${j}]`).join('')}` : '[vs0]');
@@ -114,7 +115,7 @@ export async function monter(clips, options = {}) {
     args.push('-i', entree);
     if (!son) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
     args.push('-filter_complex', filtre);
-    parts.forEach((x, j) => args.push('-map', `[v${j}]`, '-map', `[a${j}]`, ...ENCODAGE(rapide), '-shortest', x.nom));
+    parts.forEach((x, j) => args.push('-map', `[v${j}]`, '-map', `[a${j}]`, ...ENCODAGE(q), '-shortest', x.nom));
     journal = [];
     const code = await f.exec(args);
     f.off('progress', ecoute);
@@ -150,7 +151,7 @@ export async function monter(clips, options = {}) {
     const code = T < 0.15 ? 1 : await f.exec(['-hide_banner', '-y', '-i', x.queue.nom, '-i', y.tete.nom, '-filter_complex',
       `[0:v]settb=AVTB,fps=30[x0];[1:v]settb=AVTB,fps=30[x1];[x0][x1]xfade=transition=${e}:duration=${T.toFixed(3)}:offset=${decalage.toFixed(3)}[v];` +
       `[0:a][1:a]acrossfade=d=${T.toFixed(3)}:c1=tri:c2=tri[a]`,
-      '-map', '[v]', '-map', '[a]', ...ENCODAGE(rapide), nom]);
+      '-map', '[v]', '-map', '[a]', ...ENCODAGE(q), nom]);
     if (code !== 0) {
       console.warn('Transition ratée, simple collage', journal.slice(-8).join('\n'));
       morceaux.push(x.queue.nom);

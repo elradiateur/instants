@@ -4,16 +4,67 @@ const TYPES = [
   'video/mp4;codecs=avc1,mp4a', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
 ];
+// Réglages → Qualité de tournage (Full HD par défaut)
+const fullHD = () => (localStorage.getItem('instants-tournage') || 'fullhd') === 'fullhd';
 export const typeVideo = () => TYPES.find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
 
 export class Camera {
-  constructor(video) { this.video = video; this.flux = null; this.face = 'environment'; this.rec = null; }
+  constructor(video) { this.video = video; this.flux = null; this.face = 'environment'; this.rec = null; this.z = 1; }
+
+  // ----- zoom : celui de la caméra si le téléphone le donne, sinon on recadre l'image nous-mêmes -----
+  preparerZoom() {
+    this.z = 1; this.zNatif = null; this.video.style.transform = '';
+    const piste = this.flux?.getVideoTracks()[0];
+    const cap = piste?.getCapabilities?.().zoom;
+    if (cap && cap.max > cap.min) this.zNatif = { min: cap.min, max: Math.min(cap.max, cap.min * 10), piste };
+    this.zMax = this.zNatif ? this.zNatif.max / this.zNatif.min : 4;
+  }
+  zoomer(z) {
+    z = Math.max(1, Math.min(this.zMax || 1, z));
+    if (Math.abs(z - this.z) < 0.01) return this.z;
+    this.z = z;
+    if (this.zNatif) {
+      const v = this.zNatif.min * z;
+      if (this.zEnCours) this.zSuivant = v;
+      else {
+        const appliquer = (x) => {
+          this.zEnCours = true;
+          this.zNatif.piste.applyConstraints({ advanced: [{ zoom: x }] }).catch(() => {}).finally(() => {
+            this.zEnCours = false;
+            if (this.zSuivant != null) { const s = this.zSuivant; this.zSuivant = null; appliquer(s); }
+          });
+        };
+        appliquer(v);
+      }
+    } else {
+      this.video.style.transform = `scale(${z})${this.face === 'user' ? ' scaleX(-1)' : ''}`;
+    }
+    return z;
+  }
+  // Zoom recadré : on enregistre une image dessinée (le centre agrandi) plutôt que la caméra brute.
+  fluxRecadre() {
+    const v = this.video, W = v.videoWidth, H = v.videoHeight;
+    const toile = document.createElement('canvas');
+    if (!W || !H || !toile.captureStream) return null;
+    toile.width = W; toile.height = H;
+    const g = toile.getContext('2d');
+    const dessiner = () => {
+      if (!this.toile) return;
+      const z = this.z, w = W / z, h = H / z;
+      g.drawImage(v, (W - w) / 2, (H - h) / 2, w, h, 0, 0, W, H);
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(dessiner); else requestAnimationFrame(dessiner);
+    };
+    this.toile = toile; dessiner();
+    const flux = toile.captureStream(30);
+    this.flux.getAudioTracks().forEach(a => flux.addTrack(a));
+    return flux;
+  }
 
   async ouvrir(face = this.face) {
     this.fermer();
     this.face = face;
     const contraintes = {
-      video: { facingMode: { ideal: face }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+      video: { facingMode: { ideal: face }, width: { ideal: fullHD() ? 1920 : 1280 }, height: { ideal: fullHD() ? 1080 : 720 }, frameRate: { ideal: 30, max: 30 } },
       audio: { echoCancellation: false, noiseSuppression: false },
     };
     try { this.flux = await navigator.mediaDevices.getUserMedia(contraintes); }
@@ -26,6 +77,7 @@ export class Camera {
     this.video.muted = true;
     this.video.classList.toggle('miroir', face === 'user');
     await this.video.play().catch(() => {});
+    this.preparerZoom();
   }
 
   retourner() { return this.ouvrir(this.face === 'user' ? 'environment' : 'user'); }
@@ -34,9 +86,16 @@ export class Camera {
   demarrer(debutHorloge) {
     if (!this.flux || this.rec) return;
     const mime = typeVideo();
-    const options = { videoBitsPerSecond: 2_500_000, audioBitsPerSecond: 128_000 };
+    // débit adapté à l'image réellement obtenue (certains téléphones restent en 720p)
+    const { width = 1280, height = 720 } = this.flux.getVideoTracks()[0]?.getSettings?.() || {};
+    const grand = Math.max(width, height) >= 1700;
+    const options = { videoBitsPerSecond: grand ? 8_000_000 : 4_000_000, audioBitsPerSecond: 160_000 };
     if (mime) options.mimeType = mime;
-    const rec = new MediaRecorder(this.flux, options);
+    let source = this.flux;
+    if (!this.zNatif) { try { source = this.fluxRecadre() || this.flux; } catch (_) { source = this.flux; } }
+    let rec;
+    try { rec = new MediaRecorder(source, options); }
+    catch (e) { this.toile = null; rec = new MediaRecorder(this.flux, options); }
     const morceaux = [];
     rec.ondataavailable = (e) => { if (e.data?.size) morceaux.push(e.data); };
     this.debut = debutHorloge();
@@ -58,11 +117,13 @@ export class Camera {
     const rec = this.rec; this.rec = null;
     if (rec.state !== 'inactive') rec.stop();
     const r = await this.fin;
+    this.toile = null;
     return r.blob.size > 0 && r.dureeMs > 300 ? r : null; // un appui trop court n'est pas gardé
   }
 
   fermer() {
     if (this.rec) { try { this.rec.stop(); } catch (_) {} this.rec = null; }
+    this.toile = null;
     this.flux?.getTracks().forEach(t => t.stop());
     this.flux = null;
     this.video.srcObject = null;
