@@ -231,7 +231,11 @@ async function ecranProjet(id) {
 
   const dessiner = async () => {
     const tous = await local.clips.duProjet(id);
+    const ordre = await local.reglages.lire('ordre:' + id, null);
+    const vue = (await local.reglages.lire('vue:' + id, null)) || 'heure';
     const liste = tous.filter(c => !c.retire);
+    const enOrdre = ordonner(liste, ordre);
+    const numeros = new Map(enOrdre.filter(c => !c.horsFilm).map((c, i) => [c.id, i + 1]));
     const retires = tous.filter(c => c.retire);
     const dansFilm = liste.filter(c => !c.horsFilm);
     const total = dansFilm.reduce((s, c) => s + c.dureeMs, 0);
@@ -251,7 +255,9 @@ async function ecranProjet(id) {
       const etat = !p.distant ? '' : c.echec ? `<span class="pastille rouge" title="${esc(c.echec)}">${I.alerte}</span>`
         : !c.envoye ? `<span class="pastille jaune envoi">${I.envoi}</span>`
         : !c.blob ? `<span class="pastille">${I.nuage}</span>` : '';
-      return `<button class="tuile ${c.horsFilm ? 'hors' : ''}" data-id="${c.id}" aria-label="Clip de ${esc(c.auteur)} à ${heureTxt(c.debut)}">
+      const n = vue === 'film' && !c.retire ? numeros.get(c.id) : null;
+      return `<button class="tuile ${c.horsFilm ? 'hors' : ''} ${c.retire ? 'retiree' : 'deplacable'} ${n ? 'numerote' : ''}" data-id="${c.id}" aria-label="Clip de ${esc(c.auteur)} à ${heureTxt(c.debut)}">
+        ${n ? `<span class="num-film">${n}</span>` : ''}
         <span class="image" ${fondImage(c.miniature)}>${c.miniature ? '' : I.film}</span>
         ${avatar(c.auteur, 'mini')}${etat}
         ${c.retire ? '' : `<span class="tuile-retouche" data-retouche="${c.id}" role="button" aria-label="Retoucher cette vidéo">${I.ciseaux}</span>`}
@@ -277,8 +283,15 @@ async function ecranProjet(id) {
       </header>
       <main class="contenu">
         ${attente || echecs ? `<div class="bandeau">${attente ? `${I.envoi}<span>${pluriel(attente, 'clip')} en cours d'envoi…</span>` : ''}${echecs ? `${I.alerte}<span>${pluriel(echecs, 'clip')} non envoyé${echecs > 1 ? 's' : ''} (trop lourd ?)</span>` : ''}</div>` : ''}
-        ${liste.length ? jours.map(({ j, clips }) => `<h2 class="jour">${esc(j)}</h2><div class="grille-clips">${clips.map(tuile).join('')}</div>`).join('')
-          : `<div class="vide">${I.camera}<p>Pas encore de clip.<br>Appuie sur <b>Filmer</b> et maintiens le gros bouton rond pour enregistrer.</p></div>`}
+        ${liste.length > 1 ? `<div class="vue-projet"><div class="segments" id="vue">
+            <button data-v="heure" class="${vue === 'heure' ? 'actif' : ''}">${I.horloge} Par heure</button>
+            <button data-v="film" class="${vue === 'film' ? 'actif' : ''}">${I.film} Ordre du film</button></div>
+          <p class="aide petit">${I.poignee} Appui long sur une vidéo, puis glisse-la pour changer sa place dans le film.</p></div>` : ''}
+        ${!liste.length ? '' : vue === 'film'
+          ? `<h2 class="jour sans-maj">Ordre du film ${ordrePerso(enOrdre) ? `<button class="puce" id="ordre-heure">${I.remettre} Ordre des heures</button>` : '<small>· celui des heures de prise</small>'}</h2>
+             <div class="grille-clips">${enOrdre.map(tuile).join('')}</div>`
+          : jours.map(({ j, clips }) => `<h2 class="jour">${esc(j)}</h2><div class="grille-clips">${clips.map(tuile).join('')}</div>`).join('')}
+        ${liste.length ? '' : `<div class="vide">${I.camera}<p>Pas encore de clip.<br>Appuie sur <b>Filmer</b> et maintiens le gros bouton rond pour enregistrer.</p></div>`}
         ${retires.length ? `<h2 class="jour sans-maj">Retirés du projet <small>· gardés sur ce téléphone</small></h2>
           <div class="grille-clips">${retires.map(c => tuile(c)).join('')}</div>` : ''}
         <div class="espace-dock"></div>
@@ -300,6 +313,20 @@ async function ecranProjet(id) {
       const texte = `Rejoins « ${p.nom} » sur Instants pour ajouter tes vidéos ! Code : ${p.code}\nhttps://elradiateur.github.io/instants/`;
       try { if (navigator.share) await navigator.share({ text: texte }); else { await navigator.clipboard.writeText(p.code); toast('Code copié'); } }
       catch (_) {}
+    });
+    $('#vue') && $('#vue').addEventListener('click', async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      await local.reglages.ecrire('vue:' + id, b.dataset.v); dessiner();
+    });
+    $('#ordre-heure') && ($('#ordre-heure').onclick = async () => {
+      await local.reglages.ecrire('ordre:' + id, null); dessiner(); toast("Le film suit de nouveau l'heure de prise");
+    });
+    triAuDoigt($('main.contenu'), '.tuile.deplacable', async (ids) => {
+      const chrono = [...liste].sort((a, b) => a.debut - b.debut).map(c => c.id);
+      const pareil = ids.length === chrono.length && ids.every((x, i) => x === chrono[i]);
+      await local.reglages.ecrire('ordre:' + id, pareil ? null : ids);
+      if (vue !== 'film') { await local.reglages.ecrire('vue:' + id, 'film'); toast("Nouvel ordre du film : il ne suit plus l'heure de prise"); }
+      dessiner();
     });
     $$('.tuile').forEach(el => el.onclick = (e) => {
       if (e.target.closest('.tuile-retouche')) return aller(`/p/${id}/video/${el.dataset.id}`);
@@ -743,6 +770,57 @@ function effetVisible(type, a, b) { // même tirage que le moteur de montage
 const tempsTxt = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')},${Math.floor((s * 10) % 10)}`; };
 
 // Liste que l'on réordonne au doigt par une poignée.
+// Appui long puis glisser : réordonne des éléments (grille de vidéos). Un glissement rapide reste un défilement normal.
+function triAuDoigt(conteneur, sel, surFin) {
+  let el = null, empecheClic = false;
+  conteneur.addEventListener('touchmove', (e) => { if (el) e.preventDefault(); }, { passive: false });
+  conteneur.addEventListener('contextmenu', (e) => { if (e.target.closest(sel)) e.preventDefault(); });
+  conteneur.addEventListener('click', (e) => { if (empecheClic) { e.stopPropagation(); e.preventDefault(); empecheClic = false; } }, true);
+  conteneur.addEventListener('pointerdown', (e) => {
+    const cible = e.target.closest(sel); if (!cible || e.button > 0) return;
+    const x0 = e.clientX, y0 = e.clientY; let dx = 0, dy = 0, lx = x0, ly = y0;
+    let attente = setTimeout(() => {
+      attente = null; el = cible; empecheClic = true;
+      el.classList.add('souleve'); navigator.vibrate?.(12);
+      raf = requestAnimationFrame(defiler);
+    }, e.pointerType === 'mouse' ? 200 : 320);
+    let raf = 0;
+    const poser = () => { el.style.transform = `translate(${dx}px, ${dy}px) scale(1.07)`; };
+    const defiler = () => { // doigt près du haut ou du bas de l'écran : la page défile toute seule
+      if (!el) return;
+      const v = ly < 90 ? -12 : ly > innerHeight - 120 ? 12 : 0;
+      if (v) { const avant = scrollY; scrollBy(0, v); if (scrollY !== avant) { dy += scrollY - avant; poser(); viser(); } }
+      raf = requestAnimationFrame(defiler);
+    };
+    const bouge = (ev) => {
+      if (attente) { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 9) fini(); return; } // c'est un défilement
+      if (!el) return;
+      dx += ev.clientX - lx; dy += ev.clientY - ly; lx = ev.clientX; ly = ev.clientY; poser();
+      viser();
+    };
+    const viser = () => {
+      el.style.pointerEvents = 'none';
+      const sous = document.elementFromPoint(lx, ly)?.closest(sel);
+      el.style.pointerEvents = '';
+      if (!sous || sous === el || !conteneur.contains(sous)) return;
+      const r = sous.getBoundingClientRect(), apres = lx > r.left + r.width / 2;
+      const avant = el.getBoundingClientRect();
+      sous.parentNode.insertBefore(el, apres ? sous.nextSibling : sous);
+      const maintenant = el.getBoundingClientRect();
+      dx -= maintenant.left - avant.left; dy -= maintenant.top - avant.top; poser();
+    };
+    const fini = () => {
+      clearTimeout(attente); attente = null; cancelAnimationFrame(raf);
+      removeEventListener('pointermove', bouge); removeEventListener('pointerup', fini); removeEventListener('pointercancel', fini);
+      if (!el) return;
+      el.classList.remove('souleve'); el.style.transform = '';
+      el = null;
+      surFin([...conteneur.querySelectorAll(sel)].map(x => x.dataset.id));
+    };
+    addEventListener('pointermove', bouge); addEventListener('pointerup', fini); addEventListener('pointercancel', fini);
+  });
+}
+
 function rendreTriable(liste, selLigne, selPoignee, surFin) {
   liste.addEventListener('pointerdown', (e) => {
     const poi = e.target.closest(selPoignee); if (!poi) return;
@@ -1075,6 +1153,7 @@ async function ecranMontage(id, seul = null) {
       allerA(m.debut + 0.02);
     });
     $$('.ed-trans').forEach(b => b.onclick = () => choisirRaccord(Number(b.dataset.i)));
+    $$('.ed-clip').forEach(b => b.addEventListener('pointerdown', (e) => { if (!e.target.closest('.ed-poignee') && e.button === 0) deplacerClip(e, b); }));
     // poignées du clip choisi : glisser un bord change le début ou la fin, la vidéo entière reste gardée
     $$('.ed-clip .ed-poignee').forEach(h => h.addEventListener('pointerdown', (e) => {
       const b = h.closest('.ed-clip'), c = clips.find(x => x.id === b.dataset.id);
@@ -1093,6 +1172,55 @@ async function ecranMontage(id, seul = null) {
     E.t = borne(E.t);
     frise.scrollLeft = (E.t + decal()) * E.pps;
     afficherTemps();
+  };
+
+  // Appui long sur un clip de la frise, puis glisser : il change de place dans le film.
+  let deplacement = null;
+  frise.addEventListener('touchmove', (e) => { if (deplacement) e.preventDefault(); }, { passive: false });
+  frise.addEventListener('contextmenu', (e) => { if (e.target.closest('.ed-clip')) e.preventDefault(); });
+  const deplacerClip = (e, b) => {
+    const x0 = e.clientX, y0 = e.clientY, s0 = frise.scrollLeft, pad = frise.clientWidth / 2;
+    const c = clips.find(x => x.id === b.dataset.id);
+    let x = x0, k = -1, raf2 = 0, marque = null;
+    let attente = setTimeout(() => {
+      attente = null; pause(); deplacement = c;
+      b.classList.add('souleve'); navigator.vibrate?.(12);
+      marque = document.createElement('i'); marque.className = 'ed-insertion'; $('#piste-clips').append(marque);
+      defiler();
+    }, e.pointerType === 'mouse' ? 200 : 320);
+    const placer = () => {
+      b.style.transform = `translate(${x - x0 + frise.scrollLeft - s0}px, -8px) scale(1.04)`;
+      const r = $('#contenu').getBoundingClientRect(), t = (x - r.left - pad) / E.pps;
+      const M = E.chrono.morceaux.filter(m => m.c.id !== c.id);
+      k = M.filter(m => m.debut + m.duree / 2 < t).length;
+      const bord = k === 0 ? 0 : M[k - 1].debut + M[k - 1].duree - (k < M.length ? 0 : 0);
+      marque.style.left = `${pad + (k === 0 ? (M[0]?.debut ?? 0) : bord) * E.pps}px`;
+    };
+    const defiler = () => { // près d'un bord : la frise défile toute seule
+      if (!deplacement) return;
+      const r = frise.getBoundingClientRect(), v = x < r.left + 40 ? -9 : x > r.right - 40 ? 9 : 0;
+      if (v) frise.scrollLeft += v;
+      placer(); raf2 = requestAnimationFrame(defiler);
+    };
+    const bouge = (ev) => {
+      if (attente) { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 9) fini(); return; }
+      x = ev.clientX;
+      if (deplacement) placer();
+    };
+    const fini = async () => {
+      clearTimeout(attente); attente = null; cancelAnimationFrame(raf2);
+      removeEventListener('pointermove', bouge); removeEventListener('pointerup', fini); removeEventListener('pointercancel', fini);
+      if (!deplacement) return;
+      deplacement = null; marque?.remove(); b.classList.remove('souleve'); b.style.transform = '';
+      const f = film().filter(y => y !== c), avant = film().indexOf(c);
+      if (k < 0 || k === avant) return;
+      f.splice(k, 0, c);
+      clips = [...f, ...clips.filter(y => !f.includes(y))];
+      await garderOrdre(); E.sel = { type: 'clip', id: c.id }; dessinerFrise(); dessinerPanneau();
+      const m = E.chrono.morceaux.find(y => y.c.id === c.id); if (m) allerA(m.debut + 0.02);
+      toast(`Clip déplacé en ${k + 1}${k ? 'e' : 'er'} position`);
+    };
+    addEventListener('pointermove', bouge); addEventListener('pointerup', fini); addEventListener('pointercancel', fini);
   };
 
   // Vidéo seule : toute la bande, la partie gardée encadrée, le reste grisé (mais jamais effacé).

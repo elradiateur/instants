@@ -528,3 +528,19 @@ input[type=datetime-local].champ { font-variant-numeric: tabular-nums; }
 .ed-apercu.hors .ed-v { filter: grayscale(.7) brightness(.55); }
 .ed-apercu.hors::after { content: 'hors de la vidéo gardée'; position: absolute; z-index: 6; left: 50%; bottom: 12px; transform: translateX(-50%);
   padding: 5px 12px; border-radius: 99px; background: rgba(0, 0, 0, .55); color: #fff; font-size: .74rem; font-weight: 700; white-space: nowrap; }
+
+/* changer l'ordre au doigt */
+.tuile.deplacable, .ed-clip { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tuile.souleve { z-index: 30; box-shadow: var(--ombre-forte); transition: box-shadow .15s; }
+.tuile .num-film { position: absolute; z-index: 2; top: 6px; left: 6px; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 99px;
+  background: var(--accent); color: var(--sur-accent); font-weight: 800; font-size: .78rem; display: grid; place-items: center; }
+.tuile.numerote .avatar { left: 34px; }
+.vue-projet { margin: 18px 0 0; }
+.vue-projet .segments button { display: flex; justify-content: center; align-items: center; gap: 6px; }
+.vue-projet .segments svg { width: 17px; height: 17px; }
+.vue-projet .aide.petit { margin: 8px 2px 0; }
+.jour .puce { margin-left: 8px; font-size: .74rem; padding: 5px 11px; vertical-align: middle; display: inline-flex; align-items: center; gap: 4px; }
+.jour .puce svg { width: 13px; height: 13px; }
+.ed-clip.souleve { z-index: 60 !important; box-shadow: var(--ombre-forte); opacity: .92; }
+.ed-insertion { position: absolute; top: -6px; bottom: -6px; width: 4px; margin-left: -2px; border-radius: 4px; background: var(--accent); z-index: 55;
+  box-shadow: 0 0 0 3px var(--accent-doux); pointer-events: none; }
