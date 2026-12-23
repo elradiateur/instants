@@ -48,6 +48,14 @@ const REGLAGES = { rapide: ['ultrafast', '26'], normale: ['superfast', '21'], ma
 const ENCODAGE = (q) => ['-c:v', 'libx264', '-preset', REGLAGES[q][0], '-crf', REGLAGES[q][1],
   '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'];
 const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
+// Son accéléré ou ralenti sans changer la hauteur de la voix (atempo va de 0,5 à 2 : on enchaîne au-delà).
+function tempo(v) {
+  const t = [];
+  while (v > 2) { t.push(2); v /= 2; }
+  while (v < 0.5) { t.push(0.5); v /= 0.5; }
+  t.push(v);
+  return t.map(x => `atempo=${x.toFixed(4)}`).join(',');
+}
 
 /**
  * @param {{id?: string, blob: Blob, mime: string, dureeMs?: number, volume?: number, coupeDebut?: number, coupeFin?: number,
@@ -70,9 +78,10 @@ export async function monter(clips, options = {}) {
   const [L, H] = options.format === 'horizontal' ? [l, h] : [h, l];
   const Td = Math.max(0.2, Math.min(2, options.dureeTransition ?? 0.7));
   const effet = (i) => i < clips.length - 1 ? TRANSITIONS[transitionEffective(clips[i].transition || 'aucune', `${clips[i].id}>${clips[i + 1].id}`)] : null;
+  const vitesse = (c) => Math.max(0.25, Math.min(4, c.vitesse || 1));
   const longueur = (c) => {
     const d = c.coupeFin != null ? (c.coupeFin - (c.coupeDebut || 0)) : ((c.dureeMs || 0) - (c.coupeDebut || 0));
-    return Math.max(0.2, d / 1000);
+    return Math.max(0.2, d / 1000 / vitesse(c)); // durée dans le film (vidéo accélérée = plus courte)
   };
   const temp = [];
   const faits = []; // { i, tete, corps, queue } (noms de fichiers ou null)
@@ -103,13 +112,17 @@ export async function monter(clips, options = {}) {
     // zoom dans l'image (c.cadre = { z, x, y }, x et y de -1 à 1 = où l'on regarde)
     const cz = c.cadre && c.cadre.z > 1.01 ? c.cadre : null;
     const recadre = cz ? `crop=w=iw/${cz.z.toFixed(3)}:h=ih/${cz.z.toFixed(3)}:x=(iw-ow)*${((1 + (cz.x || 0)) / 2).toFixed(3)}:y=(ih-oh)*${((1 + (cz.y || 0)) / 2).toFixed(3)},` : '';
-    let filtre = `[0:v]${recadre}scale=${L}:${H}:force_original_aspect_ratio=decrease${q === 'rapide' ? '' : ':flags=lanczos'},` +
+    // vitesse (c.vitesse : 0,5 = ralenti, 2 = deux fois plus vite) et rotation (c.rotation : 90, 180, 270 dans le sens des aiguilles)
+    const v = vitesse(c), r = ((c.rotation || 0) % 360 + 360) % 360;
+    const accel = Math.abs(v - 1) > 0.01 ? `setpts=(PTS-STARTPTS)/${v.toFixed(3)},` : '';
+    const tourne = { 90: 'transpose=1,', 180: 'hflip,vflip,', 270: 'transpose=2,' }[r] || '';
+    let filtre = `[0:v]${accel}${tourne}${recadre}scale=${L}:${H}:force_original_aspect_ratio=decrease${q === 'rapide' ? '' : ':flags=lanczos'},` +
       `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS` +
       (finClip ? ',tpad=stop_mode=clone:stop_duration=1' : '') + // dernière image tenue si la vidéo finit un peu avant sa durée
       (k > 1 ? `,split=${k}${parts.map((_, j) => `[vs${j}]`).join('')}` : '[vs0]');
     filtre += ';' + parts.map((x, j) => `[vs${j}]` + coupe(x, `v${j}`)).join(';');
     const sourceSon = son ? '[0:a]' : '[1:a]';
-    filtre += `;${sourceSon}${AUDIO},volume=${son ? vol.toFixed(2) : '0'}` + (vol > 1 ? ',alimiter=limit=0.95' : '') +
+    filtre += `;${sourceSon}${AUDIO},${son && accel ? tempo(v) + ',' : ''}volume=${son ? vol.toFixed(2) : '0'}` + (vol > 1 ? ',alimiter=limit=0.95' : '') +
       ',asetpts=PTS-STARTPTS' + (finClip ? ',apad' : '') + (k > 1 ? `,asplit=${k}${parts.map((_, j) => `[as${j}]`).join('')}` : '[as0]');
     filtre += ';' + parts.map((x, j) => `[as${j}]` + acoupe(x, `a${j}`)).join(';');
     const args = ['-hide_banner', '-y'];

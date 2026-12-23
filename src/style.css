@@ -377,6 +377,11 @@ body.editeur { overflow: hidden; }
 .ed-apercu { position: relative; flex: none; height: 33vh; min-height: 170px; margin: 0 12px; border-radius: 22px; background: #111; overflow: hidden; }
 .ed-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; background: #111; }
 .ed-v.vu { opacity: 1; }
+.segments-vitesse button { padding: 9px 4px; font-variant-numeric: tabular-nums; }
+.rangee-rotation { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.rangee-rotation b { font-variant-numeric: tabular-nums; min-width: 44px; text-align: center; }
+.rangee-rotation svg { width: 16px; height: 16px; vertical-align: -3px; }
+.miroir-icone { display: inline-flex; transform: scaleX(-1); }
 .ed-voile { position: absolute; inset: 0; z-index: 3; opacity: 0; pointer-events: none; background: #000; }
 .ed-qui { position: absolute; z-index: 4; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; font-size: .78rem; font-weight: 700; color: #fff;
   padding: 4px 10px 4px 4px; border-radius: 99px; background: rgba(0, 0, 0, .42); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }

@@ -646,7 +646,12 @@ async function ecranLecture(id) {
     v.style.opacity = '0';
     v.src = urls[i];
     v.onplaying = () => { v.style.opacity = '1'; };
-    v.onloadedmetadata = () => { if (c.coupeDebut) v.currentTime = c.coupeDebut / 1000; };
+    v.onloadedmetadata = () => {
+      if (c.coupeDebut) v.currentTime = c.coupeDebut / 1000;
+      const r = angle(c), { s } = tailleTournee(v, r, v.clientWidth, v.clientHeight);
+      v.style.rotate = r ? `${r}deg` : ''; v.style.scale = r ? String(s) : '';
+    };
+    v.playbackRate = vit(c); v.defaultPlaybackRate = vit(c);
     v.play().catch(() => {});
   };
   v.style.transition = 'opacity .25s';
@@ -666,7 +671,18 @@ async function ecranLecture(id) {
 
 // ---------- montage avancé ----------
 const VOLUMES = [{ v: 0, n: 'Muet' }, { v: 0.35, n: 'Faible' }, { v: 1, n: 'Normal' }, { v: 1.6, n: 'Fort' }];
-const dureeEff = (c) => Math.max(0, (c.coupeFin ?? c.dureeMs) - (c.coupeDebut || 0));
+const vit = (c) => c?.vitesse || 1; // 0,5 ralenti … 3 très rapide
+const VITESSES = [0.5, 1, 1.5, 2, 3];
+const texteVitesse = (v) => `${String(v).replace('.', ',')}×`;
+const dureeEff = (c) => Math.max(0, (c.coupeFin ?? c.dureeMs) - (c.coupeDebut || 0)) / vit(c);
+// Vidéo tournée de 90° : on la réduit pour qu'elle tienne dans son cadre (W × H).
+function tailleTournee(el, r, W, H) {
+  const vw = el.videoWidth || W, vh = el.videoHeight || H;
+  const f = Math.min(W / vw, H / vh), dw = vw * f, dh = vh * f;
+  const cote = r === 90 || r === 270, s = cote ? Math.min(W / dh, H / dw) : 1;
+  return { s, RW: (cote ? dh : dw) * s, RH: (cote ? dw : dh) * s };
+}
+const angle = (c) => (((c?.rotation || 0) % 360) + 360) % 360;
 const texteVolume = (v) => v === 0 ? 'Muet' : `${Math.round(v * 100)} %`;
 const volNom = (v) => (VOLUMES.reduce((a, b) => Math.abs(b.v - (v ?? 1)) < Math.abs(a.v - (v ?? 1)) ? b : a)).n;
 const mixageDefaut = { mode: 'melange', volume: 0.3 };
@@ -956,8 +972,8 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   const garderMixage = () => local.reglages.ecrire('mixage:' + cleM, etat.mixage);
   const cd = (c) => (c.coupeDebut || 0) / 1000;
   // Vidéo seule : la frise couvre toute la vidéo d'origine ; le film commence à la poignée gauche.
-  const decal = () => seul ? cd(clips[0]) : 0;
-  const etendue = () => seul ? clips[0].dureeMs / 1000 : E.chrono.total;
+  const decal = () => seul ? cd(clips[0]) / vit(clips[0]) : 0;
+  const etendue = () => seul ? clips[0].dureeMs / 1000 / vit(clips[0]) : E.chrono.total;
   const borne = (t) => Math.max(-decal(), Math.min(etendue() - decal(), t));
   const chronoFilm = () => dansFilm ? chronologie(filmListe, trans) : E.chrono;
   const ofs = () => dansFilm ? chronoFilm().morceaux.find(m => m.c === clips[0]).debut : 0; // début du clip dans le film
@@ -1046,14 +1062,18 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     if (g) { el.volume = 1; g.gain.value = v; } else el.volume = Math.min(1, v);
   };
   const cadrer = (el, c) => {
-    const k = c?.cadre, z = k && k.z > 1.01 ? k.z : 1;
-    if (z === 1) { el.style.scale = ''; el.style.translate = ''; return; }
-    const W = apercu.clientWidth, H = apercu.clientHeight, vw = el.videoWidth || W, vh = el.videoHeight || H;
-    const f = Math.min(W / vw, H / vh), dw = vw * f, dh = vh * f;
-    const cu = 0.5 + (k.x || 0) * (1 - 1 / z) / 2, cv = 0.5 + (k.y || 0) * (1 - 1 / z) / 2;
-    el.style.scale = String(z); el.style.translate = `${(-(cu - 0.5) * dw * z).toFixed(1)}px ${(-(cv - 0.5) * dh * z).toFixed(1)}px`;
+    const k = c?.cadre, z = k && k.z > 1.01 ? k.z : 1, r = angle(c);
+    if (z === 1 && !r) { el.style.scale = ''; el.style.translate = ''; el.style.rotate = ''; return; }
+    const { s, RW, RH } = tailleTournee(el, r, apercu.clientWidth, apercu.clientHeight);
+    const cu = 0.5 + (k?.x || 0) * (1 - 1 / z) / 2, cv = 0.5 + (k?.y || 0) * (1 - 1 / z) / 2;
+    el.style.rotate = r ? `${r}deg` : '';
+    el.style.scale = String(z * s);
+    el.style.translate = z === 1 ? '' : `${(-(cu - 0.5) * RW * z).toFixed(1)}px ${(-(cv - 0.5) * RH * z).toFixed(1)}px`;
   };
-  const reglerSon = (el, c, t) => { cadrer(el, c); reglerSon0(el, c, t); };
+  const reglerSon = (el, c, t) => {
+    cadrer(el, c); reglerSon0(el, c, t);
+    if (el.playbackRate !== vit(c)) el.playbackRate = vit(c);
+  };
   const reglerSon0 = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; volumeDe(el, vol * effaceVideo(t)); };
   const synchroMusique = () => {
     if (!etat.musique || !E.lecture) { if (!audio.paused) audio.pause(); return; }
@@ -1137,7 +1157,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const i = morceauA(t), m = M[i];
     await charger(actif.el, m.c); if (j !== jeton) return;
     actif.i = i;
-    actif.el.currentTime = Math.max(0, Math.min(cd(m.c) + (t - m.debut), m.c.dureeMs / 1000 - 0.05));
+    actif.el.currentTime = Math.max(0, Math.min(cd(m.c) + (t - m.debut) * vit(m.c), m.c.dureeMs / 1000 - 0.05));
     nettoyerStyle(actif.el); nettoyerStyle(actif.autre);
     actif.el.classList.add('vu'); actif.autre.classList.remove('vu'); voile.style.opacity = '0';
     reglerSon(actif.el, m.c, t); montrerQui();
@@ -1193,7 +1213,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     if (!E.lecture) return;
     const M = E.chrono.morceaux, m = M[actif.i];
     if (m && !bascule) {
-      E.t = m.debut + (actif.el.currentTime - cd(m.c));
+      E.t = m.debut + (actif.el.currentTime - cd(m.c)) / vit(m.c);
       const n = M[actif.i + 1];
       if (n && (E.t >= n.debut || actif.el.ended)) basculer();
       else if (!n && (E.t >= E.chrono.total - 0.03 || actif.el.ended)) { E.t = E.chrono.total; pause(); }
@@ -1309,7 +1329,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
       const g0 = parseFloat(b.style.left), l0 = parseFloat(b.style.width), D = c.dureeMs;
       const ms0 = h.dataset.p === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D);
       glisserCoupe(e, c, h.dataset.p, () => {
-        const dx = ((h.dataset.p === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D)) - ms0) / 1000 * E.pps;
+        const dx = ((h.dataset.p === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D)) - ms0) / 1000 / vit(c) * E.pps;
         if (h.dataset.p === 'g') { b.style.left = `${g0 + dx}px`; b.style.width = `${l0 - dx}px`; }
         else b.style.width = `${l0 + dx}px`;
       }, true);
@@ -1374,7 +1394,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
 
   // Vidéo seule : toute la bande, la partie gardée encadrée, le reste grisé (mais jamais effacé).
   const dessinerBande = (pad) => {
-    const c = clips[0], D = c.dureeMs / 1000, n = Math.max(6, Math.min(40, Math.round(D * E.pps / 46)));
+    const c = clips[0], D = c.dureeMs / 1000 / vit(c), n = Math.max(6, Math.min(40, Math.round(D * E.pps / 46)));
     const images = E.images.get(c.id + ':bande');
     $('#piste-clips').innerHTML = `<div class="ed-bande" style="left:${pad}px;width:${D * E.pps}px">
         <div class="ed-bande-images">${(images || Array(n).fill(c.miniature)).map(x => `<i ${fondImage(x)}></i>`).join('')}</div>
@@ -1390,11 +1410,11 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     finFrise(pad);
   };
   const peindreBande = () => {
-    const c = clips[0], D = c.dureeMs, a = (c.coupeDebut || 0) / 1000 * E.pps, b = (c.coupeFin ?? D) / 1000 * E.pps;
+    const c = clips[0], D = c.dureeMs, a = (c.coupeDebut || 0) / 1000 / vit(c) * E.pps, b = (c.coupeFin ?? D) / 1000 / vit(c) * E.pps;
     const g = $('.ed-bande-ombre.g'), d = $('.ed-bande-ombre.d'), k = $('.ed-bande-cadre');
     if (!k) return;
     g.style.width = `${a}px`; d.style.left = `${b}px`; k.style.left = `${a}px`; k.style.width = `${b - a}px`;
-    $('#ed-resume').textContent = `${dixiemes(dureeEff(c))} gardées sur ${dixiemes(D)}`;
+    $('#ed-resume').textContent = `${dixiemes(dureeEff(c))} gardées sur ${dixiemes(D / vit(c))}${vit(c) !== 1 ? ` · ${texteVitesse(vit(c))}` : ''}`;
   };
 
   // Glisser une poignée : début (g) ou fin (d) du clip, au 1/20 s ; l'aperçu montre l'image sous la poignée.
@@ -1403,7 +1423,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const D = c.dureeMs, x0 = e.clientX, ms0 = cote === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D);
     e.target.closest('.ed-poignee').classList.add('actif');
     const bouge = (ev) => {
-      let ms = Math.round((ms0 + (ev.clientX - x0) / E.pps * 1000) / 50) * 50;
+      let ms = Math.round((ms0 + (ev.clientX - x0) / E.pps * 1000 * vit(c)) / 50) * 50;
       if (cote === 'g') { ms = Math.max(0, Math.min(ms, (c.coupeFin ?? D) - 300)); c.coupeDebut = ms > 50 ? ms : 0; }
       else { ms = Math.min(D, Math.max(ms, (c.coupeDebut || 0) + 300)); c.coupeFin = ms < D - 50 ? ms : null; }
       maj();
@@ -1477,6 +1497,12 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
         <i class="pell-ombre g"></i><i class="pell-ombre d"></i><i class="pell-cadre"></i>
         <span class="pell-poignee g" data-p="g"></span><span class="pell-poignee d" data-p="d"></span></div>
       ${seul ? '' : '<div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>'}</div>
+      <div class="etiquette">Vitesse <small>${vit(c) > 1 ? 'accélérée' : vit(c) < 1 ? 'ralentie' : 'normale'}</small></div>
+      <div class="segments segments-vitesse" id="pc-vitesse">${VITESSES.map(v => `<button data-v="${v}" class="${v === vit(c) ? 'actif' : ''}">${texteVitesse(v)}</button>`).join('')}</div>
+      <div class="etiquette">Rotation</div>
+      <div class="rangee-rotation"><button class="bouton petit secondaire" id="pc-tourner-g">${I.remettre} Gauche</button>
+        <b id="pc-angle">${angle(c)}°</b>
+        <button class="bouton petit secondaire" id="pc-tourner-d"><span class="miroir-icone">${I.remettre}</span> Droite</button></div>
       <div class="etiquette">Zoom dans l'image <small>pince l'aperçu, glisse pour cadrer</small></div>
       <div class="curseur curseur-son"><button class="icone petit" id="pc-centre" aria-label="Recentrer">${I.remettre}</button>
         <input type="range" id="pc-zoom" min="1" max="4" step="0.05" value="${c.cadre?.z || 1}"><b id="pc-zoom-v">${(c.cadre?.z || 1).toFixed(1).replace('.', ',')}×</b></div>
@@ -1557,6 +1583,27 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     $('#pc-zoom').oninput = async (e) => { await voirClip(); const z = Number(e.target.value); c.cadre = z > 1.01 ? { x: 0, y: 0, ...c.cadre, z } : null; majCadre(); };
     $('#pc-zoom').onchange = () => local.clips.ecrire(c);
     $('#pc-centre').onclick = async () => { await voirClip(); c.cadre = null; await local.clips.ecrire(c); majCadre(); };
+    // vitesse : le clip devient plus court ou plus long dans le film
+    $('#pc-vitesse').onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      pause();
+      const v = Number(b.dataset.v), m0 = E.chrono.morceaux.find(x => x.c.id === c.id);
+      const avant = m0 ? Math.max(0, E.t - m0.debut) * vit(c) : 0; // même image qu'avant
+      c.vitesse = v === 1 ? undefined : v;
+      await local.clips.ecrire(c);
+      dessinerFrise(); dessinerPanneau();
+      const m2 = E.chrono.morceaux.find(x => x.c.id === c.id);
+      if (m2) { allerA(m2.debut + Math.min(m2.duree - 0.05, avant / v)); jouer(); }
+    };
+    const tourner = async (d) => {
+      pause(); await voirClip();
+      c.rotation = (angle(c) + d + 360) % 360 || undefined;
+      await local.clips.ecrire(c);
+      $('#pc-angle').textContent = `${angle(c)}°`;
+      cadrer(actif.el, clipAffiche());
+    };
+    $('#pc-tourner-g').onclick = () => tourner(-90);
+    $('#pc-tourner-d').onclick = () => tourner(90);
     $('#pc-seule') && ($('#pc-seule').onclick = () => aller(`/p/${id}/video/${c.id}/film`));
     if ($('#pc-mus')) {
       $('#pc-mus').oninput = (e) => { c.musiqueIci = Number(e.target.value); $('#pc-mus-v').textContent = texteVolume(c.musiqueIci); };
@@ -1785,7 +1832,7 @@ async function creerFilm(p, seul = null, avecFilm = false) {
   }
   const cleM = seul && !fenetre ? `${p.id}:${seul}` : p.id;
   const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
-  const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null).length;
+  const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null || vit(c) !== 1 || angle(c)).length;
   const formatQualite = `<div class="etiquette">Format</div>
       <div class="segments" data-nom="format">
         <button data-v="vertical" class="actif"><span class="forme v"></span>Vertical<small>téléphone, stories</small></button>
