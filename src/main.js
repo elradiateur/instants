@@ -49,11 +49,14 @@ function toast(texte, duree = 3000) {
 function boite(html, init, classe = '') {
   const fond = document.createElement('div');
   fond.className = 'fond';
-  fond.innerHTML = `<div class="boite ${classe}"><div class="poignee"></div>${html}</div>`;
+  fond.innerHTML = `<div class="boite ${classe}"><div class="poignee"></div>${classe === 'fiche' ? `<button class="icone petit fermer-fiche" aria-label="Fermer">${I.fermer}</button>` : ''}${html}</div>`;
   document.body.appendChild(fond);
   requestAnimationFrame(() => fond.classList.add('ouvert'));
-  const fermer = () => { fond.classList.remove('ouvert'); setTimeout(() => fond.remove(), 200); };
-  fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
+  const fermer = () => {
+    fond.querySelectorAll('video, audio').forEach(m => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) {} });
+    fond.classList.remove('ouvert'); setTimeout(() => fond.remove(), 200);
+  };
+  fond.addEventListener('click', (e) => { if (e.target === fond || e.target.closest('.fermer-fiche')) fermer(); });
   init?.(fond, fermer);
   return fermer;
 }
@@ -124,7 +127,10 @@ function aller(route, remplacer = false) {
   if (remplacer) { history.replaceState(null, '', '#' + route); router(); }
   else location.hash = route;
 }
-window.addEventListener('hashchange', router);
+window.addEventListener('hashchange', () => {
+  document.querySelectorAll('.fond').forEach(f => { if (!f.querySelector('.montage-encours')) f.dispatchEvent(new MouseEvent('click')); });
+  router();
+});
 
 async function router() {
   clearInterval(sonde); sonde = null; rafraichir = null;
@@ -391,7 +397,7 @@ function ficheClip(p, c, monUid) {
     });
     try {
       const blob = c.blob || await nuage.telecharger(c);
-      $('video', f).src = URL.createObjectURL(blob);
+      if (f.isConnected && f.classList.contains('ouvert')) $('video', f).src = URL.createObjectURL(blob);
     } catch (e) { toast(e.message); }
   }, 'fiche');
 }
@@ -515,11 +521,12 @@ function menuProjet(p, monUid) {
 }
 
 // Télécharge les vidéos des autres (affiche la progression). Ne renvoie que les clips du projet.
-async function toutTelecharger(projetId, surProgres) {
+async function toutTelecharger(projetId, surProgres, continuer = () => true) {
   const liste = (await local.clips.duProjet(projetId)).filter(c => !c.retire);
   const manque = liste.filter(c => !c.blob);
   let fait = 0;
   for (const c of manque) {
+    if (!continuer()) throw new Error('arrêté');
     surProgres?.(fait / manque.length, `Récupération des vidéos ${fait + 1} / ${manque.length}`);
     await nuage.telecharger(c);
     if (!c.miniature) miniature(c.blob).then(m => { if (m) { c.miniature = m; local.clips.ecrire(c); } });
@@ -624,10 +631,13 @@ async function ecranLecture(id) {
     <div class="progres-lecture" id="barres"></div>
     <div class="haut lecteur-haut"><span class="qui" id="info"></span><a class="icone verre" href="#/p/${id}" aria-label="Fermer">${I.fermer}</a></div>
     <div class="attente" id="att"><span class="roue"></span><span id="att-texte">Préparation…</span></div></div>`;
-  let liste;
+  let liste, parti = false;
+  nettoyer = () => { parti = true; };
+  const ici = () => !parti;
   const rm = await reglagesMontage(id);
-  try { liste = avecTransitions(ordonner((await toutTelecharger(id, (_, t) => { $('#att-texte') && ($('#att-texte').textContent = t); })).filter(c => !c.horsFilm), rm.ordre), rm.trans); }
-  catch (e) { $('#att-texte').textContent = e.message; return; }
+  try { liste = avecTransitions(ordonner((await toutTelecharger(id, (_, t) => { $('#att-texte') && ($('#att-texte').textContent = t); }, ici)).filter(c => !c.horsFilm), rm.ordre), rm.trans); }
+  catch (e) { if (ici()) $('#att-texte').textContent = e.message; return; }
+  if (!ici()) return; // on a fermé pendant la récupération
   $('#att').remove();
   if (!liste.length) return aller('/p/' + id, true);
   $('#barres').innerHTML = liste.map(() => '<i><b></b></i>').join('');

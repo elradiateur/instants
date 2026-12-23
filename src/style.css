@@ -352,7 +352,9 @@ video.miroir { transform: scaleX(-1); }
 .progres-lecture { position: absolute; top: calc(8px + var(--haut)); left: 10px; right: 10px; display: flex; gap: 3px; z-index: 2; }
 .progres-lecture i { flex: 1; height: 3px; background: rgba(255, 255, 255, .3); border-radius: 3px; overflow: hidden; }
 .progres-lecture b { display: block; height: 100%; width: 0; background: #fff; }
-.lecteur-haut { padding-top: calc(20px + var(--haut)); }
+.lecteur-haut { padding-top: calc(20px + var(--haut)); z-index: 3; } /* au-dessus de « Récupération… » */
+.boite.fiche { position: relative; }
+.fermer-fiche { position: absolute; top: 14px; right: 16px; z-index: 2; background: rgba(0, 0, 0, .5); color: #fff; box-shadow: none; }
 .qui { display: flex; align-items: center; gap: 10px; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
 .qui span { display: grid; line-height: 1.15; }
 .qui small { color: rgba(255, 255, 255, .78); font-size: .78rem; }
