@@ -970,7 +970,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     <div class="ed-commandes">
       <span class="ed-temps"><b id="ed-t">0:00,0</b> / <span id="ed-total"></span></span>
       <button class="ed-play" id="ed-play" aria-label="Lecture">${I.lecture}</button>
-      <span class="ed-zoom"><button class="icone petit" id="zm" aria-label="Dézoomer">−</button><button class="icone petit" id="zp" aria-label="Zoomer">${I.plus}</button></span>
+      <span class="ed-zoom"><small>frise</small><button class="icone petit" id="zm" aria-label="Rétrécir la frise">−</button><button class="icone petit" id="zp" aria-label="Agrandir la frise">${I.plus}</button></span>
     </div>
     <div class="ed-frise-cadre">
       <div class="ed-frise" id="frise"><div class="ed-contenu" id="contenu">
@@ -1038,7 +1038,16 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const g = gains.get(el);
     if (g) { el.volume = 1; g.gain.value = v; } else el.volume = Math.min(1, v);
   };
-  const reglerSon = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; volumeDe(el, vol * effaceVideo(t)); };
+  const cadrer = (el, c) => {
+    const k = c?.cadre, z = k && k.z > 1.01 ? k.z : 1;
+    if (z === 1) { el.style.scale = ''; el.style.translate = ''; return; }
+    const W = apercu.clientWidth, H = apercu.clientHeight, vw = el.videoWidth || W, vh = el.videoHeight || H;
+    const f = Math.min(W / vw, H / vh), dw = vw * f, dh = vh * f;
+    const cu = 0.5 + (k.x || 0) * (1 - 1 / z) / 2, cv = 0.5 + (k.y || 0) * (1 - 1 / z) / 2;
+    el.style.scale = String(z); el.style.translate = `${(-(cu - 0.5) * dw * z).toFixed(1)}px ${(-(cv - 0.5) * dh * z).toFixed(1)}px`;
+  };
+  const reglerSon = (el, c, t) => { cadrer(el, c); reglerSon0(el, c, t); };
+  const reglerSon0 = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; volumeDe(el, vol * effaceVideo(t)); };
   const synchroMusique = () => {
     if (!etat.musique || !E.lecture) { if (!audio.paused) audio.pause(); return; }
     const tf = E.t + ofs();
@@ -1064,6 +1073,57 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
 
   // Image du film au temps t (à l'arrêt).
   let jeton = 0;
+  const apercu = $('#ed-apercu');
+  // Zoom dans l'image du clip affiché : pincer l'aperçu pour zoomer, glisser pour choisir où regarder.
+  const doigts = new Map(); let geste = null;
+  const clipAffiche = () => E.chrono?.morceaux[actif.i]?.c;
+  const majCadre = () => {
+    const c = clipAffiche(); if (!c) return;
+    cadrer(actif.el, c);
+    const z = c.cadre?.z || 1;
+    apercu.dataset.zoom = z > 1.01 ? `${z.toFixed(1).replace('.', ',')}×` : '';
+    if ($('#pc-zoom') && E.sel?.id === c.id) { $('#pc-zoom').value = z; $('#pc-zoom-v').textContent = `${z.toFixed(1).replace('.', ',')}×`; }
+  };
+  const debutGeste = () => {
+    const c = clipAffiche(); if (!c) return;
+    const pts = [...doigts.values()], k = c.cadre || { z: 1, x: 0, y: 0 };
+    geste = { c, k0: { ...k }, pts0: pts.map(p => ({ ...p })), d0: pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0 };
+  };
+  apercu.addEventListener('pointerdown', (e) => {
+    doigts.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { apercu.setPointerCapture(e.pointerId); } catch (_) {} debutGeste();
+  });
+  apercu.addEventListener('pointermove', (e) => {
+    if (!doigts.has(e.pointerId) || !geste) return;
+    doigts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = [...doigts.values()], { c, k0, pts0 } = geste;
+    const el = actif.el, W = apercu.clientWidth, H = apercu.clientHeight, vw = el.videoWidth || W, vh = el.videoHeight || H;
+    const f = Math.min(W / vw, H / vh), dw = vw * f, dh = vh * f;
+    let z = k0.z;
+    if (pts.length > 1 && geste.d0 > 10) z = Math.max(1, Math.min(4, k0.z * Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) / geste.d0));
+    if (pts.length === 1 && z <= 1.01) return; // à 1× il n'y a rien à cadrer
+    const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length - pts0.slice(0, pts.length).reduce((s, p) => s + p.x, 0) / Math.min(pts.length, pts0.length);
+    const my = pts.reduce((s, p) => s + p.y, 0) / pts.length - pts0.slice(0, pts.length).reduce((s, p) => s + p.y, 0) / Math.min(pts.length, pts0.length);
+    const cadre = (x, ecart, taille) => z > 1.01 ? Math.max(-1, Math.min(1, x - 2 * ecart / ((z - 1) * taille))) : 0;
+    c.cadre = { z, x: cadre(k0.x || 0, mx, dw), y: cadre(k0.y || 0, my, dh) };
+    geste.bouge = true; majCadre();
+  });
+  const finGeste = async (e) => {
+    doigts.delete(e.pointerId);
+    const g = geste; geste = null;
+    if (doigts.size) debutGeste(); // un doigt reste posé : on continue avec lui
+    if (g?.bouge && !doigts.size) { if ((g.c.cadre?.z || 1) <= 1.01) g.c.cadre = null; await local.clips.ecrire(g.c); majCadre(); }
+  };
+  apercu.addEventListener('pointerup', finGeste);
+  apercu.addEventListener('pointercancel', finGeste);
+  // à l'ordinateur : la molette zoome
+  apercu.addEventListener('wheel', async (e) => {
+    const c = clipAffiche(); if (!c) return;
+    e.preventDefault();
+    const k = c.cadre || { z: 1, x: 0, y: 0 };
+    const z = Math.max(1, Math.min(4, k.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+    c.cadre = z > 1.01 ? { ...k, z } : null; majCadre();
+    clearTimeout(apercu._t); apercu._t = setTimeout(() => local.clips.ecrire(c), 300);
+  }, { passive: false });
   const montrer = async (t) => {
     const j = ++jeton, M = E.chrono.morceaux;
     if (!M.length) return;
@@ -1081,7 +1141,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const j = ++jeton;
     await charger(actif.el, c); if (j !== jeton) return;
     actif.el.currentTime = Math.max(0, Math.min(sec, c.dureeMs / 1000 - 0.05));
-    nettoyerStyle(actif.el); actif.el.classList.add('vu'); actif.autre.classList.remove('vu');
+    nettoyerStyle(actif.el); cadrer(actif.el, c); actif.el.classList.add('vu'); actif.autre.classList.remove('vu');
   };
 
   // --- lecture du film, avec les transitions ---
@@ -1410,6 +1470,9 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
         <i class="pell-ombre g"></i><i class="pell-ombre d"></i><i class="pell-cadre"></i>
         <span class="pell-poignee g" data-p="g"></span><span class="pell-poignee d" data-p="d"></span></div>
       ${seul ? '' : '<div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>'}</div>
+      <div class="etiquette">Zoom dans l'image <small>pince l'aperçu, glisse pour cadrer</small></div>
+      <div class="curseur curseur-son"><button class="icone petit" id="pc-centre" aria-label="Recentrer">${I.remettre}</button>
+        <input type="range" id="pc-zoom" min="1" max="4" step="0.05" value="${c.cadre?.z || 1}"><b id="pc-zoom-v">${(c.cadre?.z || 1).toFixed(1).replace('.', ',')}×</b></div>
       <div class="etiquette">Son de la vidéo</div>
       <div class="curseur curseur-son"><button class="icone petit" id="pc-muet" aria-label="Couper le son">${(c.volume ?? 1) === 0 ? I.sonCoupe : I.son}</button>
         <input type="range" id="pc-vol" min="0" max="2" step="0.05" value="${c.volume ?? 1}"><b id="pc-vol-v">${texteVolume(c.volume ?? 1)}</b></div>
@@ -1483,6 +1546,10 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
       if (!E.lecture) { const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); if (m2) { allerA(Math.max(m2.debut, Math.min(E.t, m2.debut + m2.duree - 1.5))); jouer(); } }
     };
     $('#pc-muet').onclick = () => regler(c.volume === 0 ? avantMuet : 0);
+    const voirClip = async () => { const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); if (m2 && clipAffiche()?.id !== c.id) await montrer(Math.max(m2.debut, Math.min(E.t, m2.debut + m2.duree - 0.05))); };
+    $('#pc-zoom').oninput = async (e) => { await voirClip(); const z = Number(e.target.value); c.cadre = z > 1.01 ? { x: 0, y: 0, ...c.cadre, z } : null; majCadre(); };
+    $('#pc-zoom').onchange = () => local.clips.ecrire(c);
+    $('#pc-centre').onclick = async () => { await voirClip(); c.cadre = null; await local.clips.ecrire(c); majCadre(); };
     $('#pc-seule') && ($('#pc-seule').onclick = () => aller(`/p/${id}/video/${c.id}/film`));
     if ($('#pc-mus')) {
       $('#pc-mus').oninput = (e) => { c.musiqueIci = Number(e.target.value); $('#pc-mus-v').textContent = texteVolume(c.musiqueIci); };

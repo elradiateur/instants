@@ -100,7 +100,10 @@ export async function monter(clips, options = {}) {
     const coupe = (x, n) => `trim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},setpts=PTS-STARTPTS[${n}]`;
     const acoupe = (x, n) => `atrim=start=${x.deb.toFixed(3)}${x.fin != null ? `:end=${x.fin.toFixed(3)}` : ''},asetpts=PTS-STARTPTS[${n}]`;
     const k = parts.length;
-    let filtre = `[0:v]scale=${L}:${H}:force_original_aspect_ratio=decrease${q === 'rapide' ? '' : ':flags=lanczos'},` +
+    // zoom dans l'image (c.cadre = { z, x, y }, x et y de -1 à 1 = où l'on regarde)
+    const cz = c.cadre && c.cadre.z > 1.01 ? c.cadre : null;
+    const recadre = cz ? `crop=w=iw/${cz.z.toFixed(3)}:h=ih/${cz.z.toFixed(3)}:x=(iw-ow)*${((1 + (cz.x || 0)) / 2).toFixed(3)}:y=(ih-oh)*${((1 + (cz.y || 0)) / 2).toFixed(3)},` : '';
+    let filtre = `[0:v]${recadre}scale=${L}:${H}:force_original_aspect_ratio=decrease${q === 'rapide' ? '' : ':flags=lanczos'},` +
       `pad=${L}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS` +
       (finClip ? ',tpad=stop_mode=clone:stop_duration=1' : '') + // dernière image tenue si la vidéo finit un peu avant sa durée
       (k > 1 ? `,split=${k}${parts.map((_, j) => `[vs${j}]`).join('')}` : '[vs0]');
