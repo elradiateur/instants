@@ -172,7 +172,7 @@ export async function monter(clips, options = {}) {
   let sortie = 'film.mp4';
   if (options.musique?.blob) {
     progres(0.97, 'Ajout de la musique…');
-    sortie = await ajouterMusique(f, 'film.mp4', options.musique, options.modeMusique || 'melange', options.volumeMusique ?? 0.3, options.passages);
+    sortie = await ajouterMusique(f, 'film.mp4', options.musique, options.modeMusique || 'melange', options.volumeMusique ?? 0.3, options.passages, options.zonesMusique);
   }
   const data = await f.readFile(sortie);
   await f.deleteFile('film.mp4');
@@ -221,12 +221,16 @@ export function passagesNets(passages, D) {
 }
 
 // Gain du son des vidéos en mode « musique seule » : 0 pendant un passage, avec les mêmes fondus.
-export function expressionEfface(ps) {
+export function expressionEfface(ps, zones = null) {
   const termes = ps.map(x => `clip((t-${x.debut.toFixed(3)})/${Math.max(0.05, x.fondEntree).toFixed(3)},0,1)*clip((${x.fin.toFixed(3)}-t)/${Math.max(0.05, x.fondSortie).toFixed(3)},0,1)`);
-  return `1-min(1,${termes.join('+') || '0'})`;
+  return `1-min(1,${termes.join('+') || '0'})` + (zones ? `*min(1,${zones})` : '');
+}
+// Musique montée / baissée pendant certains clips : 1 + Σ (v−1)·[t dans la zone].
+export function expressionZones(zones) {
+  return zones?.length ? `(1${zones.map(z => `+${(z.v - 1).toFixed(3)}*between(t,${z.debut.toFixed(3)},${z.fin.toFixed(3)})`).join('')})` : null;
 }
 
-async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passages = null) {
+async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passages = null, zones = null) {
   const nom = 'musique.' + extAudio(musique.nom, musique.blob.type);
   await f.writeFile(nom, new Uint8Array(await musique.blob.arrayBuffer()));
   const D = await duree(f, film);
@@ -243,8 +247,10 @@ async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passa
       `,adelay=delays=${Math.round(x.debut * 1000)}:all=1,volume=${(volumeMusique * (x.volume ?? 1)).toFixed(3)}[p${k}]`;
   });
   filtre += n > 1 ? `;${ps.map((_, k) => `[p${k}]`).join('')}amix=inputs=${n}:duration=longest:dropout_transition=0:normalize=0[bus]` : ';[p0]anull[bus]';
-  const efface = mode === 'remplacer' ? `,volume='${expressionEfface(ps)}':eval=frame` : '';
-  filtre += `;[0:a]${AUDIO_MIX}${efface}[v];[v][bus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`;
+  const ez = expressionZones(zones);
+  if (ez) filtre += `;[bus]volume='${ez}':eval=frame[busz]`;
+  const efface = mode === 'remplacer' ? `,volume='${expressionEfface(ps, ez)}':eval=frame` : '';
+  filtre += `;[0:a]${AUDIO_MIX}${efface}[v];[v][${ez ? 'busz' : 'bus'}]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`;
   journal = [];
   const code = await f.exec(['-hide_banner', '-y', '-i', film, '-stream_loop', '-1', '-i', nom,
     '-filter_complex', filtre, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k',

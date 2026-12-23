@@ -136,6 +136,7 @@ async function router() {
   if ((m = r.match(/^\/p\/([\w-]+)\/film$/))) return ecranLecture(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)\/montage$/))) return ecranMontage(m[1]);
   if ((m = r.match(/^\/p\/([\w-]+)\/video\/([\w-]+)$/))) return ecranMontage(m[1], m[2]);
+  if ((m = r.match(/^\/p\/([\w-]+)\/video\/([\w-]+)\/film$/))) return ecranMontage(m[1], m[2], true);
   if ((m = r.match(/^\/p\/([\w-]+)$/))) return ecranProjet(m[1]);
   if (r === '/reglages') return ecranReglages();
   return ecranAccueil();
@@ -761,6 +762,21 @@ function passagesEffectifs(mixage, total) {
   });
   return res;
 }
+// Musique du film montée / baissée pendant certains clips (c.musiqueIci) ; limites au milieu des transitions.
+function zonesMusique(chrono) {
+  const M = chrono.morceaux;
+  return M.map((m, i) => ({ debut: m.debut + (i ? M[i - 1].T / 2 : 0), fin: m.debut + m.duree - m.T / 2, v: m.c.musiqueIci ?? 1 }))
+    .filter(z => Math.abs(z.v - 1) > 0.001);
+}
+const facteurMusique = (zones, t) => zones.find(z => t >= z.debut && t < z.fin)?.v ?? 1;
+// Passages du film vus depuis la fenêtre [a, b] (temps du film) : remis à partir de 0 et coupés aux bords.
+function passagesFenetre(ps, a, b, fonduBord = 0) {
+  return ps.filter(x => x.fin > a + 0.05 && x.debut < b - 0.05).map(x => {
+    const d = Math.max(x.debut, a), f = Math.min(x.fin, b);
+    return { ...x, debut: d - a, fin: f - a, depuis: x.depuis + (d - x.debut),
+      fondEntree: x.debut >= a ? x.fondEntree : fonduBord, fondSortie: x.fin <= b ? x.fondSortie : fonduBord };
+  });
+}
 const gainPassage = (x, t) => Math.max(0, Math.min(1, x.fondEntree > 0.01 ? (t - x.debut) / x.fondEntree : 1, x.fondSortie > 0.01 ? (x.fin - t) / x.fondSortie : 1));
 const AU_HASARD = ['fondu', 'noir', 'glisser', 'balayage', 'cercle', 'zoom'];
 function effetVisible(type, a, b) { // même tirage que le moteur de montage
@@ -884,14 +900,21 @@ async function ondeMusique(blob) {
 
 // ---------- éditeur de montage : aperçu en haut, frise des clips et de la musique, réglages en bas ----------
 // seul = id d'un clip : on retouche cette vidéo toute seule (coupes et son partagés avec le film, musique à part).
-async function ecranMontage(id, seul = null) {
+async function ecranMontage(id, seul = null, depuisFilm = false) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
   const r = await reglagesMontage(id);
   let clips = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire && (!seul || c.id === seul)), r.ordre);
   if (!clips.length) return aller('/p/' + id, true);
   const trans = r.trans;
-  const cleM = seul ? `${id}:${seul}` : id;
+  // Ouverte depuis le film : on voit et on entend la musique du film à ce moment-là.
+  let filmListe = null;
+  if (seul && depuisFilm) {
+    const f = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire && !c.horsFilm), r.ordre).map(c => c.id === seul ? clips[0] : c);
+    if (f.includes(clips[0])) filmListe = f;
+  }
+  const dansFilm = !!filmListe;
+  const cleM = seul && !dansFilm ? `${id}:${seul}` : id;
   const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const E = { t: 0, lecture: false, sel: null, pps: 40, chrono: null, urls: new Map(), images: new Map(), onde: null };
   const film = () => seul ? clips : clips.filter(c => !c.horsFilm);
@@ -903,10 +926,13 @@ async function ecranMontage(id, seul = null) {
   const decal = () => seul ? cd(clips[0]) : 0;
   const etendue = () => seul ? clips[0].dureeMs / 1000 : E.chrono.total;
   const borne = (t) => Math.max(-decal(), Math.min(etendue() - decal(), t));
+  const chronoFilm = () => dansFilm ? chronologie(filmListe, trans) : E.chrono;
+  const ofs = () => dansFilm ? chronoFilm().morceaux.find(m => m.c === clips[0]).debut : 0; // début du clip dans le film
+  const facteurIci = (tf) => seul && !dansFilm ? 1 : facteurMusique(zonesMusique(chronoFilm()), tf);
 
   document.body.classList.add('editeur');
   app.innerHTML = `<div class="ed">
-    <header class="barre ed-barre"><a class="icone" href="#/p/${id}" aria-label="Retour">${I.retour}</a>
+    <header class="barre ed-barre"><a class="icone" href="#/p/${id}${dansFilm ? '/montage' : ''}" aria-label="Retour">${I.retour}</a>
       <div class="titre">${seul ? `Vidéo de ${esc(clips[0].auteur)}` : 'Montage'}<small id="ed-resume"></small></div>
       <button class="bouton petit" id="creer">${seul ? `${I.partager} Exporter` : `${I.film} Film`}</button></header>
     <div class="ed-apercu" id="ed-apercu">
@@ -965,7 +991,9 @@ async function ecranMontage(id, seul = null) {
   // --- son pendant l'aperçu ---
   const effaceVideo = (t) => {
     if (etat.mixage.mode !== 'remplacer' || !etat.musique) return 1;
-    return 1 - Math.min(1, passagesEffectifs(etat.mixage, E.chrono.total).reduce((s, x) => s + (t > x.debut && t < x.fin ? gainPassage(x, t) : 0), 0));
+    const tf = t + ofs();
+    const s = passagesEffectifs(etat.mixage, chronoFilm().total).reduce((s, x) => s + (tf > x.debut && tf < x.fin ? gainPassage(x, tf) : 0), 0);
+    return 1 - Math.min(1, s) * Math.min(1, facteurIci(tf));
   };
   // Un navigateur ne joue pas une vidéo au-delà de 100 % : on passe par un gain Web Audio dès que c'est possible.
   let ctxAudio = null; const gains = new Map();
@@ -987,12 +1015,13 @@ async function ecranMontage(id, seul = null) {
   const reglerSon = (el, c, t) => { const vol = c.volume ?? 1; el.muted = vol === 0; volumeDe(el, vol * effaceVideo(t)); };
   const synchroMusique = () => {
     if (!etat.musique || !E.lecture) { if (!audio.paused) audio.pause(); return; }
-    const x = passagesEffectifs(etat.mixage, E.chrono.total).find(x => E.t >= x.debut && E.t < x.fin);
+    const tf = E.t + ofs();
+    const x = passagesEffectifs(etat.mixage, chronoFilm().total).find(x => tf >= x.debut && tf < x.fin);
     if (!x) { if (!audio.paused) audio.pause(); return; }
-    let voulu = x.depuis + (E.t - x.debut);
+    let voulu = x.depuis + (tf - x.debut);
     if (audio.duration > 0 && isFinite(audio.duration)) voulu %= audio.duration;
     if (Math.abs(audio.currentTime - voulu) > 0.3) audio.currentTime = voulu;
-    volumeDe(audio, etat.mixage.volume * (x.volume ?? 1) * gainPassage(x, E.t));
+    volumeDe(audio, etat.mixage.volume * (x.volume ?? 1) * gainPassage(x, tf) * facteurIci(tf));
     if (audio.paused) audio.play().catch(() => {});
   };
 
@@ -1120,11 +1149,13 @@ async function ecranMontage(id, seul = null) {
     if (!etat.musique) {
       piste.innerHTML = `<button class="ed-ajout-musique" style="left:${pad + decal() * E.pps}px;width:${Math.max(120, total * E.pps)}px">${I.musique} Ajouter une musique</button>`;
     } else {
-      const ps = passagesEffectifs(etat.mixage, total);
+      const tous = passagesEffectifs(etat.mixage, chronoFilm().total);
+      const ps = dansFilm ? passagesFenetre(tous, ofs(), ofs() + total) : tous;
+      const ici = dansFilm ? (clips[0].musiqueIci ?? 1) : 1;
       piste.innerHTML = ps.map(x => `<button class="ed-passage ${E.sel?.type === 'passage' && E.sel.k === x.k ? 'choisi' : ''}" data-k="${x.k}"
           style="left:${pad + (x.debut + decal()) * E.pps}px;width:${(x.fin - x.debut) * E.pps}px">
           <canvas></canvas><i class="fe" style="width:${x.fondEntree * E.pps}px"></i><i class="fs" style="width:${x.fondSortie * E.pps}px"></i>
-          <span>${x.suite ? I.remettre : I.musique}${esc(etat.musique.nom.replace(/\.[^.]+$/, ''))}</span></button>`).join('') ||
+          <span>${x.suite ? I.remettre : I.musique}${esc(etat.musique.nom.replace(/\.[^.]+$/, ''))}${dansFilm ? ` · film${ici !== 1 ? ` · ${texteVolume(ici)}` : ''}` : ''}</span></button>`).join('') ||
         `<button class="ed-ajout-musique" style="left:${pad + decal() * E.pps}px;width:${Math.max(120, total * E.pps)}px">${I.plus} Remettre la musique</button>`;
       // forme d'onde de la partie de la chanson jouée
       $$('.ed-passage', piste).forEach(b => {
@@ -1140,8 +1171,9 @@ async function ecranMontage(id, seul = null) {
         }
       });
     }
-    $$('.ed-passage', piste).forEach(b => b.onclick = () => choisir({ type: 'passage', k: Number(b.dataset.k) }));
+    $$('.ed-passage', piste).forEach(b => b.onclick = () => choisir(dansFilm ? { type: 'musique' } : { type: 'passage', k: Number(b.dataset.k) }));
     $$('.ed-ajout-musique', piste).forEach(b => b.onclick = () => {
+      if (dansFilm) return choisir({ type: 'musique' });
       if (etat.musique && etat.mixage.passages) { etat.mixage.passages = null; garderMixage(); dessinerMusique(); return; }
       choisir({ type: 'musique' });
       if (!etat.musique) setTimeout(() => $('#panneau .m-fichier')?.click(), 60);
@@ -1168,6 +1200,10 @@ async function ecranMontage(id, seul = null) {
         style="left:${pad + (m.debut + m.duree - m.T / 2) * E.pps}px" aria-label="Transition">${I.transition}</button>`).join('');
     $$('.ed-clip').forEach(b => b.onclick = (e) => {
       if (e.target.closest('.ed-poignee')) return;
+      // double-tap : la vidéo seule, avec la musique du film à ce moment-là
+      const maintenant = performance.now();
+      if (E.dernierTap?.id === b.dataset.id && maintenant - E.dernierTap.t < 380) { E.dernierTap = null; return aller(`/p/${id}/video/${b.dataset.id}/film`); }
+      E.dernierTap = { id: b.dataset.id, t: maintenant };
       const m = M.find(x => x.c.id === b.dataset.id);
       choisir({ type: 'clip', id: m.c.id });
       allerA(m.debut + 0.02);
@@ -1314,9 +1350,10 @@ async function ecranMontage(id, seul = null) {
     if (seul) {
       $('#panneau').innerHTML = `<div class="ed-outils">
           <button data-o="couper">${I.ciseaux}<b>Couper & son</b><small>${dixiemes(dureeEff(clips[0]))}</small></button>
-          <button data-o="musique">${I.musique}<b>Musique</b><small>${etat.musique ? esc(etat.musique.nom) : 'Aucune'}</small></button>
+          <button data-o="musique">${I.musique}<b>${dansFilm ? 'Musique du film' : 'Musique'}</b><small>${etat.musique ? esc(etat.musique.nom) : 'Aucune'}</small></button>
         </div>
-        <p class="aide petit">Les coupes et le son de cette vidéo sont aussi ceux du film. La musique ajoutée ici ne sert qu'à cette vidéo.</p>`;
+        <p class="aide petit">${dansFilm ? "Ouverte depuis le film : tu entends la musique du film à ce moment-là, et ce que tu changes ici change le film."
+          : "Les coupes et le son de cette vidéo sont aussi ceux du film. La musique ajoutée ici ne sert qu'à cette vidéo."}</p>`;
       $$('[data-o]', $('#panneau')).forEach(b => b.onclick = () => b.dataset.o === 'couper' ? choisir({ type: 'clip', id: seul }) : choisir({ type: 'musique' }));
       return;
     }
@@ -1350,7 +1387,10 @@ async function ecranMontage(id, seul = null) {
       <div class="etiquette">Son de la vidéo</div>
       <div class="curseur curseur-son"><button class="icone petit" id="pc-muet" aria-label="Couper le son">${(c.volume ?? 1) === 0 ? I.sonCoupe : I.son}</button>
         <input type="range" id="pc-vol" min="0" max="2" step="0.05" value="${c.volume ?? 1}"><b id="pc-vol-v">${texteVolume(c.volume ?? 1)}</b></div>
+      ${!seul && etat.musique ? `<div class="etiquette">${I.musique} Musique pendant ce clip</div>
+      <label class="curseur"><span>Musique</span><input type="range" id="pc-mus" min="0" max="2" step="0.05" value="${c.musiqueIci ?? 1}"><b id="pc-mus-v">${texteVolume(c.musiqueIci ?? 1)}</b></label>` : ''}
       <div class="ed-actions" ${seul ? 'hidden' : ''}>
+        <button id="pc-seule">${I.ciseaux}Vidéo seule</button>
         <button id="pc-avant" ${!m || m.i === 0 ? 'disabled' : ''}>${I.retour}Avant</button>
         <button id="pc-apres" ${!m || m.i === M.length - 1 ? 'disabled' : ''}><span class="tourne">${I.retour}</span>Après</button>
         ${m && m.i < M.length - 1 ? `<button id="pc-trans">${I.transition}${NOMS_TRANSITIONS[m.type]}</button>` : ''}
@@ -1417,6 +1457,14 @@ async function ecranMontage(id, seul = null) {
       if (!E.lecture) { const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); if (m2) { allerA(Math.max(m2.debut, Math.min(E.t, m2.debut + m2.duree - 1.5))); jouer(); } }
     };
     $('#pc-muet').onclick = () => regler(c.volume === 0 ? avantMuet : 0);
+    $('#pc-seule') && ($('#pc-seule').onclick = () => aller(`/p/${id}/video/${c.id}/film`));
+    if ($('#pc-mus')) {
+      $('#pc-mus').oninput = (e) => { c.musiqueIci = Number(e.target.value); $('#pc-mus-v').textContent = texteVolume(c.musiqueIci); };
+      $('#pc-mus').onchange = async () => {
+        await local.clips.ecrire(c);
+        if (!E.lecture) { const m2 = E.chrono.morceaux.find(x => x.c.id === c.id); if (m2) { allerA(Math.max(m2.debut, Math.min(E.t, m2.debut + m2.duree - 1.5))); jouer(); } }
+      };
+    }
     const bouger = async (d) => {
       const f = film(), i = f.indexOf(c), autre = f[i + d]; if (!autre) return;
       const a = clips.indexOf(c), z = clips.indexOf(autre);
@@ -1433,7 +1481,26 @@ async function ecranMontage(id, seul = null) {
     };
   };
 
+  const panneauMusiqueFilm = () => {
+    const c = clips[0], v = c.musiqueIci ?? 1, a = ofs();
+    $('#panneau').innerHTML = `<div class="ed-entete">${I.musique}<b>Musique du film</b><span>${etat.musique ? esc(etat.musique.nom) : 'aucune'}</span>
+        <button class="icone petit" id="pm-fermer" aria-label="Fermer">${I.fermer}</button></div>
+      ${etat.musique ? `<p class="aide petit">Ce qui joue pendant cette vidéo dans le film (de ${tempsTxt(a)} à ${tempsTxt(a + E.chrono.total)}). Le réglage change le film.</p>
+        <label class="curseur"><span>Pendant cette vidéo</span><input type="range" id="pf-ici" min="0" max="2" step="0.05" value="${v}"><b id="pf-ici-v">${texteVolume(v)}</b></label>
+        <label class="curseur"><span>Tout le film</span><input type="range" id="pf-tout" min="0" max="1.5" step="0.05" value="${etat.mixage.volume}"><b id="pf-tout-v">${Math.round(etat.mixage.volume * 100)} %</b></label>`
+      : '<p class="aide">Le film n\'a pas encore de musique.</p>'}
+      <a class="bouton large secondaire" href="#/p/${id}/montage">${I.ciseaux} Passages et chanson : dans le montage du film</a>`;
+    $('#pm-fermer').onclick = fermerSel;
+    const ecouter = () => { if (!E.lecture) { allerA(Math.max(0, Math.min(E.t, E.chrono.total - 2))); jouer(); } };
+    if ($('#pf-ici')) {
+      $('#pf-ici').oninput = (e) => { c.musiqueIci = Number(e.target.value); $('#pf-ici-v').textContent = texteVolume(c.musiqueIci); };
+      $('#pf-ici').onchange = async () => { await local.clips.ecrire(c); dessinerMusique(); ecouter(); };
+      $('#pf-tout').oninput = (e) => { etat.mixage.volume = Number(e.target.value); $('#pf-tout-v').textContent = `${Math.round(etat.mixage.volume * 100)} %`; };
+      $('#pf-tout').onchange = async () => { await garderMixage(); ecouter(); };
+    }
+  };
   const panneauMusique = () => {
+    if (dansFilm) return panneauMusiqueFilm();
     const total = E.chrono.total;
     const ps = etat.musique ? passagesEffectifs(etat.mixage, total) : [];
     const k = E.sel?.type === 'passage' ? E.sel.k : null;
@@ -1592,7 +1659,7 @@ async function ecranMontage(id, seul = null) {
     });
   });
 
-  $('#creer').onclick = () => { pause(); creerFilm(p, seul); };
+  $('#creer').onclick = () => { pause(); creerFilm(p, seul, dansFilm); };
   if (seul) E.sel = { type: 'clip', id: seul }; // on arrive directement sur les coupes
   E.pps = seul ? Math.max(8, Math.min(160, (frise.clientWidth / 2 - 30) / Math.max(0.5, clips[0].dureeMs / 1000)))
     : Math.max(24, Math.min(90, frise.clientWidth * 3.5 / Math.max(1, chronologie(film(), trans).total)));
@@ -1603,13 +1670,20 @@ async function ecranMontage(id, seul = null) {
   montrer(0);
 }
 
-async function creerFilm(p, seul = null) {
+async function creerFilm(p, seul = null, avecFilm = false) {
   const tous = (await local.clips.duProjet(p.id)).filter(c => !c.retire && (!seul || c.id === seul));
   const rm = await reglagesMontage(p.id);
   const trans = rm.trans;
   const dansFilm = seul ? tous : ordonner(tous.filter(c => !c.horsFilm), rm.ordre);
   if (!dansFilm.length) return toast('Aucun clip dans le film.');
-  const cleM = seul ? `${p.id}:${seul}` : p.id;
+  // vidéo seule ouverte depuis le film : elle part avec la musique du film à ce moment-là
+  let fenetre = null;
+  if (seul && avecFilm) {
+    const f = ordonner((await local.clips.duProjet(p.id)).filter(c => !c.retire && !c.horsFilm), rm.ordre);
+    const ch = chronologie(f, trans), m = ch.morceaux.find(x => x.c.id === seul);
+    if (m) fenetre = { a: m.debut, b: m.debut + dureeEff(m.c) / 1000, total: ch.total, zones: zonesMusique(ch), v: m.c.musiqueIci ?? 1 };
+  }
+  const cleM = seul && !fenetre ? `${p.id}:${seul}` : p.id;
   const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null).length;
   const formatQualite = `<div class="etiquette">Format</div>
@@ -1625,7 +1699,7 @@ async function creerFilm(p, seul = null) {
       <p class="aide">Vidéo de ${esc(dansFilm[0].auteur)} · ${dureeTxt(dureeEff(dansFilm[0]))}${reglages ? ' · retouchée' : ''}</p>
       ${formatQualite}
       <div class="etiquette">Musique</div>
-      <div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>
+      ${fenetre ? `<p class="aide">${etat.musique ? `Celle du film à ce moment-là : ${esc(etat.musique.nom)}` : 'Le film n\'a pas de musique.'}</p>` : `<div class="bloc-musique">${blocMusique(etat.musique, etat.mixage)}</div>`}
       <div class="rangee"><button class="bouton discret" data-a="non">Annuler</button><button class="bouton" data-a="oui">${I.partager} Exporter</button></div>`
     : `<h2>Créer le film</h2>
       <p class="aide" id="resume-film">${pluriel(dansFilm.length, 'clip')}, ${ordrePerso(dansFilm) ? "dans l'ordre choisi" : "dans l'ordre où ils ont été pris"} · <span class="duree-film">${dureeTxt(dureeFilm(dansFilm, trans))}</span>${tous.length > dansFilm.length ? ` · ${tous.length - dansFilm.length} mis de côté` : ''}${reglages ? ` · ${pluriel(reglages, 'clip')} retouché${reglages > 1 ? 's' : ''}` : ''}</p>
@@ -1642,7 +1716,7 @@ async function creerFilm(p, seul = null) {
         const b = e.target.closest('button'); if (!b) return;
         $$('button', s).forEach(x => x.classList.toggle('actif', x === b));
       }));
-      brancherMusique(f, p, etat, null, cleM);
+      if (!fenetre) brancherMusique(f, p, etat, null, cleM);
       $('.segments[data-nom=transition]', f)?.addEventListener('click', async (e) => {
         const b = e.target.closest('button'); if (!b) return;
         $$('.segments[data-nom=transition] button', f).forEach(x => x.classList.toggle('actif', x === b));
@@ -1669,7 +1743,13 @@ async function creerFilm(p, seul = null) {
       liste = [{ ...c, transition: 'aucune' }];
     } else liste = avecTransitions(ordonner((await toutTelecharger(p.id, (x, t) => progres(x * 0.1, t))).filter(c => !c.horsFilm), rm.ordre), trans);
     const { monter } = await import('./montage.js');
-    const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, dureeTransition: trans.duree, passages: etat.musique ? passagesEffectifs(etat.mixage, chronologie(liste, trans).total) : null, progres: (x, t) => progres(0.1 + x * 0.9, t) });
+    const ch = chronologie(liste, trans);
+    const passages = !etat.musique ? null : fenetre
+      ? passagesFenetre(passagesEffectifs(etat.mixage, fenetre.total), fenetre.a, fenetre.b, 0.3).map(x => ({ ...x, volume: (x.volume ?? 1) * fenetre.v }))
+      : passagesEffectifs(etat.mixage, ch.total);
+    if (fenetre && etat.musique && !passages.length) etat.musique = null; // pas de musique pendant ce clip dans le film
+    const film = await monter(liste, { ...choix, musique: etat.musique || null, modeMusique: etat.mixage.mode, volumeMusique: etat.mixage.volume, dureeTransition: trans.duree,
+      passages, zonesMusique: fenetre ? [] : zonesMusique(ch), progres: (x, t) => progres(0.1 + x * 0.9, t) });
     fermerProgres();
     const base = p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film';
     const nom = seul ? `${base} - ${dansFilm[0].auteur.replace(/[^\p{L}\p{N} _-]/gu, '')} ${heureTxt(dansFilm[0].debut).replace(':', 'h')}.mp4` : `${base}.mp4`;
