@@ -820,6 +820,10 @@ async function ecranMontage(id, seul = null) {
   const garderOrdre = () => local.reglages.ecrire('ordre:' + id, clips.map(c => c.id));
   const garderMixage = () => local.reglages.ecrire('mixage:' + cleM, etat.mixage);
   const cd = (c) => (c.coupeDebut || 0) / 1000;
+  // Vidéo seule : la frise couvre toute la vidéo d'origine ; le film commence à la poignée gauche.
+  const decal = () => seul ? cd(clips[0]) : 0;
+  const etendue = () => seul ? clips[0].dureeMs / 1000 : E.chrono.total;
+  const borne = (t) => Math.max(-decal(), Math.min(etendue() - decal(), t));
 
   document.body.classList.add('editeur');
   app.innerHTML = `<div class="ed">
@@ -899,7 +903,11 @@ async function ecranMontage(id, seul = null) {
     const m = E.chrono.morceaux[actif.i];
     $('#ed-qui').innerHTML = m ? `<span class="ed-num-clip">${m.i + 1}</span>${avatar(m.c.auteur, 'mini')} ${esc(m.c.auteur)} · ${heureTxt(m.c.debut)}` : '';
   };
-  const afficherTemps = () => { $('#ed-t').textContent = tempsTxt(E.t); };
+  const afficherTemps = () => {
+    const hors = seul && E.chrono && (E.t < -0.01 || E.t > E.chrono.total + 0.01);
+    $('#ed-t').textContent = hors ? (E.t < 0 ? 'avant le début' : 'après la fin') : tempsTxt(Math.max(0, E.t));
+    $('#ed-apercu').classList.toggle('hors', !!hors);
+  };
   const nettoyerStyle = (el) => { el.style.transition = ''; el.style.opacity = ''; el.style.transform = ''; el.style.clipPath = ''; };
 
   // Image du film au temps t (à l'arrêt).
@@ -973,13 +981,13 @@ async function ecranMontage(id, seul = null) {
       reglerSon(actif.el, m.c, E.t);
     }
     afficherTemps();
-    frise.scrollLeft = E.t * E.pps;
+    frise.scrollLeft = (E.t + decal()) * E.pps;
     synchroMusique();
     raf = requestAnimationFrame(boucle);
   };
   const jouer = async () => {
     if (!E.chrono.morceaux.length) return;
-    if (E.t >= E.chrono.total - 0.1) E.t = 0;
+    if (E.t >= E.chrono.total - 0.1 || E.t < 0) E.t = 0;
     await montrer(E.t);
     E.lecture = true; $('#ed-play').innerHTML = I.pause; $('#ed-play').classList.add('en-lecture');
     actif.el.play().catch(() => {});
@@ -997,29 +1005,29 @@ async function ecranMontage(id, seul = null) {
   // --- frise ---
   let attenteImage = 0;
   const allerA = (t, montrerImage = true) => {
-    E.t = Math.max(0, Math.min(E.chrono.total, t));
-    frise.scrollLeft = E.t * E.pps; afficherTemps();
+    E.t = borne(t);
+    frise.scrollLeft = (E.t + decal()) * E.pps; afficherTemps();
     if (montrerImage) montrer(E.t);
   };
   frise.addEventListener('pointerdown', () => pause());
   frise.addEventListener('wheel', () => pause(), { passive: true });
   frise.addEventListener('scroll', () => {
     if (E.lecture) return; // c'est la lecture qui fait défiler
-    E.t = Math.max(0, Math.min(E.chrono.total, frise.scrollLeft / E.pps)); afficherTemps();
+    E.t = borne(frise.scrollLeft / E.pps - decal()); afficherTemps();
     cancelAnimationFrame(attenteImage); attenteImage = requestAnimationFrame(() => montrer(E.t));
   });
 
   const dessinerMusique = () => {
     const piste = $('#piste-musique'), pad = frise.clientWidth / 2, total = E.chrono.total;
     if (!etat.musique) {
-      piste.innerHTML = `<button class="ed-ajout-musique" style="left:${pad}px;width:${Math.max(120, total * E.pps)}px">${I.musique} Ajouter une musique</button>`;
+      piste.innerHTML = `<button class="ed-ajout-musique" style="left:${pad + decal() * E.pps}px;width:${Math.max(120, total * E.pps)}px">${I.musique} Ajouter une musique</button>`;
     } else {
       const ps = passagesEffectifs(etat.mixage, total);
       piste.innerHTML = ps.map(x => `<button class="ed-passage ${E.sel?.type === 'passage' && E.sel.k === x.k ? 'choisi' : ''}" data-k="${x.k}"
-          style="left:${pad + x.debut * E.pps}px;width:${(x.fin - x.debut) * E.pps}px">
+          style="left:${pad + (x.debut + decal()) * E.pps}px;width:${(x.fin - x.debut) * E.pps}px">
           <canvas></canvas><i class="fe" style="width:${x.fondEntree * E.pps}px"></i><i class="fs" style="width:${x.fondSortie * E.pps}px"></i>
           <span>${x.suite ? I.remettre : I.musique}${esc(etat.musique.nom.replace(/\.[^.]+$/, ''))}</span></button>`).join('') ||
-        `<button class="ed-ajout-musique" style="left:${pad}px;width:${Math.max(120, total * E.pps)}px">${I.plus} Remettre la musique</button>`;
+        `<button class="ed-ajout-musique" style="left:${pad + decal() * E.pps}px;width:${Math.max(120, total * E.pps)}px">${I.plus} Remettre la musique</button>`;
       // forme d'onde de la partie de la chanson jouée
       $$('.ed-passage', piste).forEach(b => {
         const x = ps.find(y => y.k === Number(b.dataset.k)), cv = $('canvas', b);
@@ -1044,30 +1052,99 @@ async function ecranMontage(id, seul = null) {
   const dessinerFrise = () => {
     E.chrono = chronologie(film(), trans);
     const M = E.chrono.morceaux, total = E.chrono.total, pad = frise.clientWidth / 2;
-    $('#contenu').style.width = `${pad * 2 + total * E.pps}px`;
+    $('#contenu').style.width = `${pad * 2 + etendue() * E.pps}px`;
     $('#ed-total').textContent = tempsTxt(total);
     $('#ed-resume').textContent = `${pluriel(M.length, 'clip')} · ${dureeTxt(total * 1000)}`;
     $('#ed-vide').hidden = !!M.length;
     // règle : une graduation par seconde, un chiffre quand il y a la place
     const pasTxt = [1, 2, 5, 10, 15, 30, 60].find(x => x * E.pps >= 46) || 60;
     let regle = '';
-    for (let s = 0; s <= total + 0.001; s++) regle += `<i style="left:${pad + s * E.pps}px" class="${s % pasTxt ? '' : 'grand'}">${s % pasTxt ? '' : `<span>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</span>`}</i>`;
+    for (let s = 0; s <= etendue() + 0.001; s++) regle += `<i style="left:${pad + s * E.pps}px" class="${s % pasTxt ? '' : 'grand'}">${s % pasTxt ? '' : `<span>${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</span>`}</i>`;
     $('#regle').innerHTML = regle;
-    $('#piste-clips').innerHTML = M.map(m => `<button class="ed-clip ${E.sel?.type === 'clip' && E.sel.id === m.c.id ? 'choisi' : ''}" data-id="${m.c.id}"
-        style="left:${pad + m.debut * E.pps}px;width:${m.duree * E.pps}px;z-index:${m.i + 1};${m.c.miniature ? `background-image:url(${m.c.miniature})` : ''}">
-        <span class="ed-num">${m.i + 1}</span>${(m.c.volume ?? 1) === 0 ? `<span class="ed-muet">${I.sonCoupe}</span>` : ''}</button>`).join('') +
+    if (seul) return dessinerBande(pad);
+    $('#piste-clips').innerHTML = M.map(m => { const ch = E.sel?.type === 'clip' && E.sel.id === m.c.id; return `<button class="ed-clip ${ch ? 'choisi' : ''}" data-id="${m.c.id}"
+        style="left:${pad + m.debut * E.pps}px;width:${m.duree * E.pps}px;z-index:${ch ? 45 : m.i + 1};${m.c.miniature ? `background-image:url(${m.c.miniature})` : ''}">
+        <span class="ed-num">${m.i + 1}</span>${(m.c.volume ?? 1) === 0 ? `<span class="ed-muet">${I.sonCoupe}</span>` : ''}
+        ${ch ? '<span class="ed-poignee g" data-p="g"></span><span class="ed-poignee d" data-p="d"></span>' : ''}</button>`; }).join('') +
       M.slice(0, -1).map(m => `<button class="ed-trans ${m.type === 'aucune' ? 'sans' : ''} ${trans.raccords[cleRaccord(m.c, M[m.i + 1].c)] ? 'perso' : ''}" data-i="${m.i}"
         style="left:${pad + (m.debut + m.duree - m.T / 2) * E.pps}px" aria-label="Transition">${I.transition}</button>`).join('');
-    $$('.ed-clip').forEach(b => b.onclick = () => {
+    $$('.ed-clip').forEach(b => b.onclick = (e) => {
+      if (e.target.closest('.ed-poignee')) return;
       const m = M.find(x => x.c.id === b.dataset.id);
       choisir({ type: 'clip', id: m.c.id });
       allerA(m.debut + 0.02);
     });
     $$('.ed-trans').forEach(b => b.onclick = () => choisirRaccord(Number(b.dataset.i)));
+    // poignées du clip choisi : glisser un bord change le début ou la fin, la vidéo entière reste gardée
+    $$('.ed-clip .ed-poignee').forEach(h => h.addEventListener('pointerdown', (e) => {
+      const b = h.closest('.ed-clip'), c = clips.find(x => x.id === b.dataset.id);
+      const g0 = parseFloat(b.style.left), l0 = parseFloat(b.style.width), D = c.dureeMs;
+      const ms0 = h.dataset.p === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D);
+      glisserCoupe(e, c, h.dataset.p, () => {
+        const dx = ((h.dataset.p === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D)) - ms0) / 1000 * E.pps;
+        if (h.dataset.p === 'g') { b.style.left = `${g0 + dx}px`; b.style.width = `${l0 - dx}px`; }
+        else b.style.width = `${l0 + dx}px`;
+      }, true);
+    }));
+    finFrise(pad);
+  };
+  const finFrise = () => {
     dessinerMusique();
-    if (E.t > total) E.t = total;
-    frise.scrollLeft = E.t * E.pps;
+    E.t = borne(E.t);
+    frise.scrollLeft = (E.t + decal()) * E.pps;
     afficherTemps();
+  };
+
+  // Vidéo seule : toute la bande, la partie gardée encadrée, le reste grisé (mais jamais effacé).
+  const dessinerBande = (pad) => {
+    const c = clips[0], D = c.dureeMs / 1000, n = Math.max(6, Math.min(40, Math.round(D * E.pps / 46)));
+    const images = E.images.get(c.id + ':bande');
+    $('#piste-clips').innerHTML = `<div class="ed-bande" style="left:${pad}px;width:${D * E.pps}px">
+        <div class="ed-bande-images">${(images || Array(n).fill(c.miniature)).map(x => `<i ${fondImage(x)}></i>`).join('')}</div>
+        <i class="ed-bande-ombre g"></i><i class="ed-bande-ombre d"></i>
+        <div class="ed-bande-cadre">${(c.volume ?? 1) === 0 ? `<span class="ed-muet">${I.sonCoupe}</span>` : ''}
+          <span class="ed-poignee g" data-p="g"></span><span class="ed-poignee d" data-p="d"></span></div></div>`;
+    peindreBande();
+    if (!images || images.length !== n) urlDe(c).then(u => imagesClip(c, u, n)).then(x => {
+      E.images.set(c.id + ':bande', x);
+      const el = $('.ed-bande-images'); if (el && x.length === n) el.innerHTML = x.map(y => `<i ${fondImage(y)}></i>`).join('');
+    }).catch(() => {});
+    $$('.ed-bande .ed-poignee').forEach(h => h.addEventListener('pointerdown', (e) => glisserCoupe(e, c, h.dataset.p, peindreBande, false)));
+    finFrise(pad);
+  };
+  const peindreBande = () => {
+    const c = clips[0], D = c.dureeMs, a = (c.coupeDebut || 0) / 1000 * E.pps, b = (c.coupeFin ?? D) / 1000 * E.pps;
+    const g = $('.ed-bande-ombre.g'), d = $('.ed-bande-ombre.d'), k = $('.ed-bande-cadre');
+    if (!k) return;
+    g.style.width = `${a}px`; d.style.left = `${b}px`; k.style.left = `${a}px`; k.style.width = `${b - a}px`;
+    $('#ed-resume').textContent = `${dixiemes(dureeEff(c))} gardées sur ${dixiemes(D)}`;
+  };
+
+  // Glisser une poignée : début (g) ou fin (d) du clip, au 1/20 s ; l'aperçu montre l'image sous la poignée.
+  const glisserCoupe = (e, c, cote, maj, sauter) => {
+    e.preventDefault(); e.stopPropagation(); pause();
+    const D = c.dureeMs, x0 = e.clientX, ms0 = cote === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D);
+    e.target.closest('.ed-poignee').classList.add('actif');
+    const bouge = (ev) => {
+      let ms = Math.round((ms0 + (ev.clientX - x0) / E.pps * 1000) / 50) * 50;
+      if (cote === 'g') { ms = Math.max(0, Math.min(ms, (c.coupeFin ?? D) - 300)); c.coupeDebut = ms > 50 ? ms : 0; }
+      else { ms = Math.min(D, Math.max(ms, (c.coupeDebut || 0) + 300)); c.coupeFin = ms < D - 50 ? ms : null; }
+      maj();
+      montrerClip(c, (cote === 'g' ? (c.coupeDebut || 0) : (c.coupeFin ?? D)) / 1000 - (cote === 'd' ? 0.04 : 0));
+    };
+    const fin = async () => {
+      removeEventListener('pointermove', bouge); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
+      await local.clips.ecrire(c);
+      if (seul) { // la bande ne bouge pas sous le doigt
+        const x = frise.scrollLeft; E.t = x / E.pps - decal(); dessinerFrise(); frise.scrollLeft = x; dessinerPanneau();
+        return;
+      }
+      dessinerFrise(); dessinerPanneau();
+      const m = E.chrono.morceaux.find(x => x.c.id === c.id);
+      if (m && sauter) allerA(cote === 'g' ? m.debut : m.debut + m.duree - 0.05, false);
+    };
+    addEventListener('pointermove', bouge); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+    bouge(e);
   };
   const choisirRaccord = async (i) => {
     const M = E.chrono.morceaux, a = M[i].c, z = M[i + 1].c, k = cleRaccord(a, z);
@@ -1079,7 +1156,7 @@ async function ecranMontage(id, seul = null) {
   };
   $('#zp').onclick = () => { E.pps = Math.min(200, E.pps * 1.5); dessinerFrise(); };
   $('#zm').onclick = () => { E.pps = Math.max(8, E.pps / 1.5); dessinerFrise(); };
-  addEventListener('resize', () => { if (location.hash.endsWith('/montage')) dessinerFrise(); });
+  addEventListener('resize', () => { if (/\/(montage|video\/[\w-]+)$/.test(location.hash)) dessinerFrise(); });
 
   // --- panneau du bas ---
   function choisir(sel) { E.sel = sel; dessinerFrise(); dessinerPanneau(); }
@@ -1114,11 +1191,14 @@ async function ecranMontage(id, seul = null) {
     const D = c.dureeMs;
     $('#panneau').innerHTML = `<div class="ed-entete">${avatar(c.auteur, 'mini')}<b>Clip ${m ? m.i + 1 : ''} · ${esc(c.auteur)}</b><span>${heureTxt(c.debut)} · <em id="pc-duree">${dixiemes(dureeEff(c))}</em></span>
         <button class="icone petit" id="pc-fermer" aria-label="Fermer">${I.fermer}</button></div>
-      <div class="etiquette">${I.ciseaux} Couper <small>glisse les poignées : l'aperçu montre l'image</small></div>
+      ${seul ? `<div class="etiquette">${I.ciseaux} Début et fin</div>
+      <p class="aide petit">Glisse les poignées de la bande au-dessus : la partie grisée n'est pas dans la vidéo, mais elle est gardée, tu peux revenir en arrière quand tu veux.</p>
+      <div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Toute la vidéo</button><span id="pc-f"></span></div>` : ''}
+      <div ${seul ? 'hidden' : ''}><div class="etiquette">${I.ciseaux} Couper <small>glisse les poignées : l'aperçu montre l'image</small></div>
       <div class="pellicule" id="pell"><div class="pell-images" id="pell-images">${c.miniature ? Array(8).fill(`<i ${fondImage(c.miniature)}></i>`).join('') : ''}</div>
         <i class="pell-ombre g"></i><i class="pell-ombre d"></i><i class="pell-cadre"></i>
         <span class="pell-poignee g" data-p="g"></span><span class="pell-poignee d" data-p="d"></span></div>
-      <div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>
+      ${seul ? '' : '<div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Sans coupe</button><span id="pc-f"></span></div>'}</div>
       <div class="etiquette">Son de la vidéo</div>
       <div class="segments" id="pc-vol">${VOLUMES.map(x => `<button data-v="${x.v}" class="${volNom(c.volume) === x.n ? 'actif' : ''}">${x.n}</button>`).join('')}</div>
       <div class="ed-actions" ${seul ? 'hidden' : ''}>
@@ -1174,7 +1254,7 @@ async function ecranMontage(id, seul = null) {
         const el = $('#pell-images'); if (el && E.sel?.id === c.id) el.innerHTML = E.images.get(c.id).map(x => `<i ${fondImage(x)}></i>`).join('');
       } catch (_) {}
     })();
-    $('#pc-sanscoupe').onclick = async () => { c.coupeDebut = 0; c.coupeFin = null; await local.clips.ecrire(c); peindre(); dessinerFrise(); };
+    $('#pc-sanscoupe').onclick = async () => { c.coupeDebut = 0; c.coupeFin = null; await local.clips.ecrire(c); peindre(); dessinerFrise(); if (seul) allerA(0); };
     $('#pc-vol').addEventListener('click', async (e) => {
       const b = e.target.closest('button'); if (!b) return;
       $$('button', $('#pc-vol')).forEach(x => x.classList.toggle('actif', x === b));
@@ -1355,7 +1435,8 @@ async function ecranMontage(id, seul = null) {
 
   $('#creer').onclick = () => { pause(); creerFilm(p, seul); };
   if (seul) E.sel = { type: 'clip', id: seul }; // on arrive directement sur les coupes
-  E.pps = Math.max(24, Math.min(90, frise.clientWidth * 3.5 / Math.max(1, chronologie(film(), trans).total)));
+  E.pps = seul ? Math.max(8, Math.min(160, (frise.clientWidth / 2 - 30) / Math.max(0.5, clips[0].dureeMs / 1000)))
+    : Math.max(24, Math.min(90, frise.clientWidth * 3.5 / Math.max(1, chronologie(film(), trans).total)));
   audio._blob = etat.musique?.blob;
   await chargerMusique();
   dessinerFrise();
