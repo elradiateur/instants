@@ -265,5 +265,13 @@ async function ajouterMusique(f, film, musique, mode, volumeMusique = 0.3, passa
 }
 const AUDIO_MIX = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
+// Quand on quitte l'appli pendant un montage : on coupe ffmpeg (sinon il continue à vider la batterie).
+export function arreterMoteur() {
+  if (!ffmpeg) return false;
+  try { ffmpeg.terminate(); } catch (_) {}
+  ffmpeg = null;
+  return true;
+}
+
 // Pour les tests : expose le moteur.
 export async function _moteur() { return charger(); }

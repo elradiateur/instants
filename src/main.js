@@ -16,6 +16,8 @@ let camera = null;
 let rafraichir = null; // re-dessine l'écran courant
 let sonde = null;      // minuterie de l'écran projet
 let nettoyer = null;   // arrête l'écran courant (lecture, sons…) quand on le quitte
+let veille = null;     // ce que l'écran doit finir avant qu'on mette l'appli en pause (ex. garder le clip en cours)
+let exportEnCours = false;
 
 // ---------- outils ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -126,7 +128,7 @@ window.addEventListener('hashchange', router);
 
 async function router() {
   clearInterval(sonde); sonde = null; rafraichir = null;
-  try { nettoyer?.(); } catch (_) {} nettoyer = null;
+  try { nettoyer?.(); } catch (_) {} nettoyer = null; veille = null;
   if (camera && !location.hash.endsWith('/camera')) { camera.fermer(); camera = null; }
   document.body.classList.remove('plein');
   const r = location.hash.replace(/^#/, '') || '/';
@@ -312,7 +314,7 @@ async function ecranProjet(id) {
     $('#menu').onclick = () => menuProjet(p, monUid);
     $('#code') && ($('#code').onclick = async () => {
       const texte = `Rejoins « ${p.nom} » sur Instants pour ajouter tes vidéos ! Code : ${p.code}\nhttps://elradiateur.github.io/instants/`;
-      try { if (navigator.share) await navigator.share({ text: texte }); else { await navigator.clipboard.writeText(p.code); toast('Code copié'); } }
+      try { if (navigator.share) { window.dispatchEvent(new Event('instants-dialogue')); await navigator.share({ text: texte }); } else { await navigator.clipboard.writeText(p.code); toast('Code copié'); } }
       catch (_) {}
     });
     $('#vue') && $('#vue').addEventListener('click', async (e) => {
@@ -578,6 +580,7 @@ async function ecranCamera(id) {
     const d = $('#derniere'); d.style.backgroundImage = c.miniature ? `url(${c.miniature})` : ''; d.textContent = n; d.classList.add('vu');
     $('#fini').hidden = false;
   };
+  veille = () => fin();
   // Zoom façon Snap : en gardant le doigt sur le bouton, on le glisse vers le haut ; ou on pince l'écran à deux doigts.
   const pastille = $('#zoom'); let cacher = null;
   const montrerZoom = (z) => {
@@ -627,6 +630,7 @@ async function ecranLecture(id) {
   $('#barres').innerHTML = liste.map(() => '<i><b></b></i>').join('');
   const v = $('#lv');
   const urls = liste.map(c => URL.createObjectURL(c.blob));
+  nettoyer = () => { v.onended = v.onerror = v.ontimeupdate = null; v.pause(); v.removeAttribute('src'); v.load(); urls.forEach(u => URL.revokeObjectURL(u)); };
   let i = 0;
   const jouer = (k) => {
     i = k;
@@ -1827,6 +1831,7 @@ async function creerFilm(p, seul = null, avecFilm = false) {
     <div class="jauge"><b></b></div><p class="aide" id="etape">…</p>
     <p class="aide petit">Garde l'appli ouverte, ça peut prendre quelques minutes.</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
   const progres = (x, t) => { barre.style.width = `${Math.round(x * 100)}%`; texte.textContent = `${t} — ${Math.round(x * 100)} %`; };
+  exportEnCours = true;
   try {
     let liste;
     if (seul) {
@@ -1851,7 +1856,11 @@ async function creerFilm(p, seul = null, avecFilm = false) {
       <button class="bouton large" data-a="partager">${I.partager} Enregistrer / envoyer</button>`, (f) => {
       $('[data-a=partager]', f).onclick = () => partager([{ blob: film, nom }], p.nom).catch(e => toast(e.message));
     }, 'fiche');
-  } catch (e) { fermerProgres(); toast('Montage impossible : ' + e.message, 6000); console.error(e); }
+  } catch (e) {
+    fermerProgres();
+    if (enPause.exportCoupe) enPause.message = 'Le montage s\'est arrêté quand tu as quitté l\'appli. Relance-le, et garde l\'écran allumé.';
+    else { toast('Montage impossible : ' + e.message, 6000); console.error(e); }
+  } finally { exportEnCours = false; }
 }
 
 async function ecranReglages() {
@@ -1983,6 +1992,47 @@ async function verifierMiseAJour(signalerSiAJour = false) {
     document.body.appendChild(b);
   } catch (e) { if (signalerSiAJour) toast('Impossible de vérifier : ' + e.message); }
 }
+
+// ---------- veille : quand on quitte la page ou l'appli, tout s'arrête ; au retour, l'écran repart à zéro ----------
+// Exception : le sélecteur de fichiers et le partage cachent aussi la page. Là, on met juste le son en pause.
+const enPause = { dort: false, leger: false, dialogue: 0, exportCoupe: false, message: '', travail: null };
+document.addEventListener('click', (e) => { if (e.target.closest?.('input[type=file], label[for]')) enPause.dialogue = Date.now(); }, true);
+window.addEventListener('instants-dialogue', () => { enPause.dialogue = Date.now(); });
+function couperMedias() {
+  document.querySelectorAll('video, audio').forEach(m => { try { m.pause(); } catch (_) {} });
+}
+function endormir() {
+  if (enPause.dort) return;
+  enPause.dort = true;
+  couperMedias();
+  if (Date.now() - enPause.dialogue < 4000) { enPause.leger = true; return; } // choix d'un fichier, partage : on revient tout de suite
+  enPause.leger = false;
+  enPause.travail = (async () => {
+    clearInterval(sonde); sonde = null;
+    try { await veille?.(); } catch (e) { console.warn(e); } // ex. le clip en train d'être filmé est gardé
+    veille = null;
+    try { nettoyer?.(); } catch (_) {} nettoyer = null; rafraichir = null;
+    if (camera) { camera.fermer(); camera = null; }
+    if (exportEnCours) {
+      enPause.exportCoupe = true;
+      try { (await import('./montage.js')).arreterMoteur(); } catch (_) {}
+    }
+    couperMedias();
+  })();
+}
+async function reveiller() {
+  if (!enPause.dort) return;
+  enPause.dort = false;
+  if (enPause.leger) { enPause.leger = false; return; }
+  await enPause.travail;
+  if (enPause.dort) return; // repartie entre-temps
+  enPause.exportCoupe = false;
+  router();
+  if (enPause.message) { toast(enPause.message, 7000); enPause.message = ''; }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) endormir(); else reveiller(); });
+window.addEventListener('pagehide', () => endormir());
+window.addEventListener('pageshow', (e) => { if (e.persisted || !document.hidden) reveiller(); });
 
 // ---------- démarrage ----------
 (async () => {

@@ -32,11 +32,13 @@ export async function partager(fichiers, titre = 'Instants') {
   if (natif()) {
     const uris = [];
     for (const f of fichiers) uris.push(await ecrireNatif(f.blob, `partage/${f.nom}`, Directory.Cache));
+    window.dispatchEvent(new Event('instants-dialogue')); // le partage cache la page : ce n'est pas une sortie
     await Share.share({ title: titre, files: uris, dialogTitle: 'Enregistrer ou envoyer' });
     return 'partage';
   }
   const objets = fichiers.map(f => new File([f.blob], f.nom, { type: f.blob.type || 'video/mp4' }));
   if (navigator.canShare?.({ files: objets })) {
+    window.dispatchEvent(new Event('instants-dialogue'));
     try { await navigator.share({ files: objets, title: titre }); return 'partage'; }
     catch (e) { if (e.name === 'AbortError') return 'annule'; }
   }
