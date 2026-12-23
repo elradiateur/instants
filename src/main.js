@@ -245,6 +245,7 @@ async function ecranProjet(id) {
     const taille = liste.reduce((s, c) => s + (c.taille || 0), 0);
     const attente = p.distant ? liste.filter(c => !c.envoye && !c.echec).length : 0;
     const echecs = p.distant ? liste.filter(c => c.echec).length : 0;
+    const garde = await local.reglages.lire('film:' + id, null);
     const gens = p.gens || [];
 
     // regroupe par jour
@@ -286,6 +287,7 @@ async function ecranProjet(id) {
       </header>
       <main class="contenu">
         ${attente || echecs ? `<div class="bandeau">${attente ? `${I.envoi}<span>${pluriel(attente, 'clip')} en cours d'envoi…</span>` : ''}${echecs ? `${I.alerte}<span>${pluriel(echecs, 'clip')} non envoyé${echecs > 1 ? 's' : ''} (trop lourd ?)</span>` : ''}</div>` : ''}
+        ${garde?.blob ? `<button class="bandeau film-garde" id="dernier-film">${I.film}<span><b>Dernier film</b><small>${esc(garde.nom)} · ${tailleTxt(garde.blob.size)} · ${new Date(garde.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${heureTxt(garde.date)}</small></span>${I.lecture}</button>` : ''}
         ${liste.length > 1 ? `<div class="vue-projet"><div class="segments" id="vue">
             <button data-v="heure" class="${vue === 'heure' ? 'actif' : ''}">${I.horloge} Par heure</button>
             <button data-v="film" class="${vue === 'film' ? 'actif' : ''}">${I.film} Ordre du film</button></div>
@@ -310,6 +312,7 @@ async function ecranProjet(id) {
     $('#voir').onclick = () => aller(`/p/${id}/film`);
     $('#editer').onclick = () => aller(`/p/${id}/montage`);
     $('#monter').onclick = () => creerFilm(p);
+    $('#dernier-film') && ($('#dernier-film').onclick = () => montrerFilm(p, garde.blob, garde.nom, garde.seul));
     $('#importer').onchange = (e) => importer(p, [...e.target.files]);
     $('#menu').onclick = () => menuProjet(p, monUid);
     $('#code') && ($('#code').onclick = async () => {
@@ -1829,9 +1832,10 @@ async function creerFilm(p, seul = null, avecFilm = false) {
   let barre, texte;
   const fermerProgres = boite(`<div class="montage-encours"><span class="roue grande"></span><h2>Montage en cours</h2>
     <div class="jauge"><b></b></div><p class="aide" id="etape">…</p>
-    <p class="aide petit">Garde l'appli ouverte, ça peut prendre quelques minutes.</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
+    <p class="aide petit">Ça peut prendre quelques minutes. Si tu quittes l'appli, le film est gardé tout seul dans le projet dès qu'il est fini.</p></div>`, (f) => { barre = $('.jauge b', f); texte = $('#etape', f); });
   const progres = (x, t) => { barre.style.width = `${Math.round(x * 100)}%`; texte.textContent = `${t} — ${Math.round(x * 100)} %`; };
   exportEnCours = true;
+  garderEcranAllume();
   try {
     let liste;
     if (seul) {
@@ -1851,17 +1855,34 @@ async function creerFilm(p, seul = null, avecFilm = false) {
     const base = p.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'film';
     const nom = seul ? `${base} - ${dansFilm[0].auteur.replace(/[^\p{L}\p{N} _-]/gu, '')} ${heureTxt(dansFilm[0].debut).replace(':', 'h')}.mp4` : `${base}.mp4`;
     garderDansDocuments(film, nom);
-    boite(`<h2>${seul ? 'La vidéo est prête' : 'Le film est prêt'}</h2><div class="apercu-cadre"><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video></div>
-      <p class="aide">${esc(nom)} · ${tailleTxt(film.size)}</p>
-      <button class="bouton large" data-a="partager">${I.partager} Enregistrer / envoyer</button>`, (f) => {
-      $('[data-a=partager]', f).onclick = () => partager([{ blob: film, nom }], p.nom).catch(e => toast(e.message));
-    }, 'fiche');
+    // sauvegarde automatique : on le retrouve dans le projet (« Dernier film »), même si on avait quitté l'appli
+    try { await local.reglages.ecrire('film:' + p.id, { nom, blob: film, date: Date.now(), seul: !!seul }); } catch (e) { console.warn(e); }
+    if (document.hidden) {
+      // fini pendant qu'on était ailleurs : on ferme le moteur de montage, et on montre le film au retour
+      (await import('./montage.js')).arreterMoteur();
+      enPause.filmPret = () => montrerFilm(p, film, nom, seul);
+    } else montrerFilm(p, film, nom, seul);
   } catch (e) {
     fermerProgres();
     if (enPause.exportCoupe) enPause.message = 'Le montage s\'est arrêté quand tu as quitté l\'appli. Relance-le, et garde l\'écran allumé.';
     else { toast('Montage impossible : ' + e.message, 6000); console.error(e); }
-  } finally { exportEnCours = false; }
+  } finally { exportEnCours = false; lacherEcran(); }
 }
+
+function montrerFilm(p, film, nom, seul) {
+  boite(`<h2>${seul ? 'La vidéo est prête' : 'Le film est prêt'}</h2><div class="apercu-cadre"><video class="apercu" controls playsinline src="${URL.createObjectURL(film)}"></video></div>
+    <p class="aide">${esc(nom)} · ${tailleTxt(film.size)} · gardé dans le projet</p>
+    <button class="bouton large" data-a="partager">${I.partager} Enregistrer / envoyer</button>`, (f) => {
+    $('[data-a=partager]', f).onclick = () => partager([{ blob: film, nom }], p.nom).catch(e => toast(e.message));
+  }, 'fiche');
+}
+
+// Pendant un montage, l'écran ne s'éteint pas tout seul (sinon le téléphone met l'appli en pause).
+let verrouEcran = null;
+async function garderEcranAllume() {
+  try { if (exportEnCours && !document.hidden && !verrouEcran) { verrouEcran = await navigator.wakeLock?.request('screen'); verrouEcran?.addEventListener('release', () => { verrouEcran = null; }); } } catch (_) {}
+}
+function lacherEcran() { try { verrouEcran?.release(); } catch (_) {} verrouEcran = null; }
 
 async function ecranReglages() {
   const conf = await nuage.configuration();
@@ -1995,7 +2016,7 @@ async function verifierMiseAJour(signalerSiAJour = false) {
 
 // ---------- veille : quand on quitte la page ou l'appli, tout s'arrête ; au retour, l'écran repart à zéro ----------
 // Exception : le sélecteur de fichiers et le partage cachent aussi la page. Là, on met juste le son en pause.
-const enPause = { dort: false, leger: false, dialogue: 0, exportCoupe: false, message: '', travail: null };
+const enPause = { dort: false, leger: false, dialogue: 0, exportCoupe: false, message: '', travail: null, filmPret: null };
 document.addEventListener('click', (e) => { if (e.target.closest?.('input[type=file], label[for]')) enPause.dialogue = Date.now(); }, true);
 window.addEventListener('instants-dialogue', () => { enPause.dialogue = Date.now(); });
 function couperMedias() {
@@ -2013,10 +2034,7 @@ function endormir() {
     veille = null;
     try { nettoyer?.(); } catch (_) {} nettoyer = null; rafraichir = null;
     if (camera) { camera.fermer(); camera = null; }
-    if (exportEnCours) {
-      enPause.exportCoupe = true;
-      try { (await import('./montage.js')).arreterMoteur(); } catch (_) {}
-    }
+    // un montage en cours continue (si le téléphone le laisse faire) : il sera gardé, puis le moteur fermé
     couperMedias();
   })();
 }
@@ -2026,8 +2044,9 @@ async function reveiller() {
   if (enPause.leger) { enPause.leger = false; return; }
   await enPause.travail;
   if (enPause.dort) return; // repartie entre-temps
-  enPause.exportCoupe = false;
   router();
+  garderEcranAllume();
+  if (enPause.filmPret) { const f = enPause.filmPret; enPause.filmPret = null; f(); }
   if (enPause.message) { toast(enPause.message, 7000); enPause.message = ''; }
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) endormir(); else reveiller(); });
