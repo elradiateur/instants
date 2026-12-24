@@ -25,6 +25,10 @@ function ouvrir() {
 function req(r) { return new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }); }
 async function magasin(nom, mode = 'readonly') { return (await ouvrir()).transaction(nom, mode).objectStore(nom); }
 
+// Chaque écriture est signalée (le partage du montage s'en sert pour savoir quoi envoyer).
+let suivi = null;
+export function suivre(fn) { suivi = fn; }
+
 export const projets = {
   tous: async () => (await req((await magasin('projets')).getAll())).sort((a, b) => b.creeLe - a.creeLe),
   lire: async (id) => req((await magasin('projets')).get(id)),
@@ -39,13 +43,13 @@ export const clips = {
   duProjet: async (projetId) =>
     (await req((await magasin('clips')).index('projet').getAll(projetId))).sort((a, b) => a.debut - b.debut),
   lire: async (id) => req((await magasin('clips')).get(id)),
-  ecrire: async (c) => req((await magasin('clips', 'readwrite')).put(c)),
+  ecrire: async (c) => { const r = await req((await magasin('clips', 'readwrite')).put(c)); suivi?.('clip', c); return r; },
   supprimer: async (id) => req((await magasin('clips', 'readwrite')).delete(id)),
 };
 
 export const reglages = {
   lire: async (cle, defaut = null) => { const v = await req((await magasin('reglages')).get(cle)); return v ?? defaut; },
-  ecrire: async (cle, v) => req((await magasin('reglages', 'readwrite')).put(v, cle)),
+  ecrire: async (cle, v) => { const r = await req((await magasin('reglages', 'readwrite')).put(v, cle)); suivi?.('reglage', cle, v); return r; },
 };
 
 // Demande au navigateur de ne pas effacer les vidéos quand la place manque.

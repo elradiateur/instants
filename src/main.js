@@ -382,8 +382,9 @@ function ficheClip(p, c, monUid) {
     $('[data-a=retoucher]', f) && ($('[data-a=retoucher]', f).onclick = () => fermer());
     $('[data-a=heure]', f) && ($('[data-a=heure]', f).onclick = () => { fermer(); modifierHeure(p, c, monUid); });
     $('[data-a=film]', f) && ($('[data-a=film]', f).onclick = async () => {
-      c.horsFilm = !c.horsFilm; await local.clips.ecrire(c); fermer(); rafraichir?.();
-      toast(c.horsFilm ? 'Ce clip ne sera pas dans le film (sur ce téléphone)' : 'Clip remis dans le film');
+      const frais = (await local.clips.lire(c.id)) || c; // le montage a pu changer chez quelqu'un d'autre entre-temps
+      frais.horsFilm = !c.horsFilm; c.horsFilm = frais.horsFilm; await local.clips.ecrire(frais); fermer(); rafraichir?.();
+      toast(c.horsFilm ? `Ce clip ne sera pas dans le film${p.distant ? ' (pour tout le monde)' : ''}` : 'Clip remis dans le film');
     });
     $('[data-a=remettre]', f) && ($('[data-a=remettre]', f).onclick = async () => {
       await nuage.remettre(c); fermer(); rafraichir?.(); nuage.envoyerEnAttente(() => rafraichir?.());
@@ -700,7 +701,7 @@ const mixageDefaut = { mode: 'melange', volume: 0.3 };
 function blocMusique(musique, mixage) {
   return `<div class="carte-musique">
       <span class="rond">${I.musique}</span>
-      <div class="musique-texte"><b class="m-nom">${musique ? esc(musique.nom) : 'Aucune musique'}</b><small>${musique ? 'Gardée sur ce téléphone pour ce projet' : 'Un fichier MP3, M4A… de ton téléphone'}</small></div>
+      <div class="musique-texte"><b class="m-nom">${musique ? esc(musique.nom) : 'Aucune musique'}</b><small>${musique ? 'Musique du film' : 'Un fichier MP3, M4A… de ton téléphone'}</small></div>
       <label class="bouton petit secondaire">${musique ? 'Changer' : 'Choisir'}<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" class="m-fichier" hidden></label>
       ${musique ? `<button class="icone petit m-retirer" aria-label="Retirer la musique">${I.fermer}</button>` : ''}
     </div>
@@ -741,7 +742,7 @@ function brancherMusique(el, p, etat, surChangement, cle = p.id) {
   });
 }
 
-// ---------- ordre et transitions (gardés sur ce téléphone, par projet) ----------
+// ---------- ordre et transitions (par projet ; partagés avec tout le monde dans un projet en ligne, voir nuage.js) ----------
 const NOMS_TRANSITIONS = { aucune: 'Aucune', fondu: 'Fondu', noir: 'Fondu au noir', blanc: 'Flash blanc', glisser: 'Glisser',
   balayage: 'Balayage', cercle: 'Cercle', zoom: 'Zoom', hasard: 'Au hasard' };
 const DUREES_TRANSITION = [{ v: 0.35, n: 'Rapide' }, { v: 0.6, n: 'Moyenne' }, { v: 1, n: 'Lente' }];
@@ -962,6 +963,12 @@ async function ondeMusique(blob) {
 async function ecranMontage(id, seul = null, depuisFilm = false) {
   const p = await local.projets.lire(id);
   if (!p) return aller('/', true);
+  // dernier montage des autres avant d'ouvrir (au plus 2,5 s ; trop tard, il n'est plus appliqué pendant qu'on monte)
+  if (p.distant && nuage.actif() && navigator.onLine) {
+    let encore = true;
+    await Promise.race([nuage.recevoirMontage(p, () => encore).catch(e => console.warn(e)), new Promise(r => setTimeout(r, 2500))]);
+    encore = false;
+  }
   const r = await reglagesMontage(id);
   let clips = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire && (!seul || c.id === seul)), r.ordre);
   if (!clips.length) return aller('/p/' + id, true);
@@ -974,7 +981,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   }
   const dansFilm = !!filmListe;
   const cleM = seul && !dansFilm ? `${id}:${seul}` : id;
-  const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
+  const etat = { musique: await nuage.musiquePrete(cleM, await local.reglages.lire('musique:' + cleM, null)), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const E = { t: 0, lecture: false, sel: null, pps: 40, chrono: null, urls: new Map(), images: new Map(), onde: null };
   const film = () => seul ? clips : clips.filter(c => !c.horsFilm);
   const garderTrans = () => local.reglages.ecrire('transitions:' + id, trans);
@@ -1806,7 +1813,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
       fe(); toast('Fait'); dessinerFrise(); dessinerPanneau();
     });
   });
-  const feuilleCote = () => boite(`<h2>Clips mis de côté</h2><p class="aide">Ils ne sont pas dans le film (sur ce téléphone).</p>
+  const feuilleCote = () => boite(`<h2>Clips mis de côté</h2><p class="aide">Ils ne sont pas dans le film.</p>
       <div class="liste-ordre">${clips.filter(c => c.horsFilm).map(c => `<div class="ordre-ligne" data-id="${c.id}"><i ${fondImage(c.miniature)}></i>
         <span>${esc(c.auteur)} · ${heureTxt(c.debut)}<small>${dixiemes(dureeEff(c))}</small></span><button class="bouton petit secondaire" data-remettre="${c.id}">Remettre</button></div>`).join('')}</div>`, (f, fe) => {
     $$('[data-remettre]', f).forEach(b => b.onclick = async () => {
@@ -1841,7 +1848,7 @@ async function creerFilm(p, seul = null, avecFilm = false) {
     if (m) fenetre = { a: m.debut, b: m.debut + dureeEff(m.c) / 1000, total: ch.total, zones: zonesMusique(ch), v: m.c.musiqueIci ?? 1 };
   }
   const cleM = seul && !fenetre ? `${p.id}:${seul}` : p.id;
-  const etat = { musique: await local.reglages.lire('musique:' + cleM, null), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
+  const etat = { musique: await nuage.musiquePrete(cleM, await local.reglages.lire('musique:' + cleM, null)), mixage: { ...mixageDefaut, ...(await local.reglages.lire('mixage:' + cleM, {})) } };
   const reglages = dansFilm.filter(c => (c.volume ?? 1) !== 1 || c.coupeDebut || c.coupeFin != null || vit(c) !== 1 || angle(c)).length;
   const formatQualite = `<div class="etiquette">Format</div>
       <div class="segments" data-nom="format">
