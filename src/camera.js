@@ -55,6 +55,8 @@ export class Camera {
       if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(dessiner); else requestAnimationFrame(dessiner);
     };
     this.toile = toile; dessiner();
+    // si le téléphone ne sait pas recopier la caméra dans une image (rien de dessiné), on filme la caméra brute
+    if (videAuCentre(g, W, H)) { this.toile = null; return null; }
     const flux = toile.captureStream(30);
     this.flux.getAudioTracks().forEach(a => flux.addTrack(a));
     return flux;
@@ -80,6 +82,19 @@ export class Camera {
     this.preparerZoom();
   }
 
+  // Petite image du clip prise sur la caméra elle-même (sans relire le fichier, ce que l'iPhone rate souvent).
+  vignette() {
+    const v = this.video, W = v.videoWidth, H = v.videoHeight;
+    if (!W || !H) return null;
+    const z = this.zNatif ? 1 : this.z, w = W / z, h = H / z;
+    const c = document.createElement('canvas');
+    c.height = 240; c.width = Math.round(240 * W / H);
+    const g = c.getContext('2d');
+    g.drawImage(v, (W - w) / 2, (H - h) / 2, w, h, 0, 0, c.width, c.height);
+    if (videAuCentre(g, c.width, c.height)) return null;
+    return c.toDataURL('image/jpeg', 0.72);
+  }
+
   retourner() { return this.ouvrir(this.face === 'user' ? 'environment' : 'user'); }
 
   // debutHorloge : fonction qui donne l'heure corrigée (ms UTC)
@@ -100,10 +115,14 @@ export class Camera {
     rec.ondataavailable = (e) => { if (e.data?.size) morceaux.push(e.data); };
     this.debut = debutHorloge();
     this.t0 = performance.now();
+    this.image = null; clearTimeout(this.tImage);
+    this.tImage = setTimeout(() => { try { this.image = this.vignette(); } catch (_) {} }, 300);
     this.fin = new Promise((ok) => {
       rec.onstop = () => {
         const type = rec.mimeType || mime || 'video/webm';
-        ok({ blob: new Blob(morceaux, { type }), mime: type, debut: this.debut, dureeMs: performance.now() - this.t0 });
+        clearTimeout(this.tImage);
+        if (!this.image) { try { this.image = this.vignette(); } catch (_) {} }
+        ok({ blob: new Blob(morceaux, { type }), mime: type, debut: this.debut, dureeMs: performance.now() - this.t0, image: this.image });
       };
     });
     rec.start(1000);
@@ -128,6 +147,11 @@ export class Camera {
     this.flux = null;
     this.video.srcObject = null;
   }
+}
+
+// Rien de dessiné au centre (pixel transparent) : l'image de la caméra n'a pas pu être recopiée.
+function videAuCentre(g, W, H) {
+  try { return g.getImageData(W >> 1, H >> 1, 1, 1).data[3] === 0; } catch (_) { return false; }
 }
 
 // Durée d'un fichier vidéo importé (et vérification qu'il est lisible).

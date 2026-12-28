@@ -201,6 +201,14 @@ export async function telecharger(clip) {
   return clip.blob;
 }
 
+// Vignette fabriquée après coup : partagée seulement si elle manque encore en ligne (règle du serveur).
+export async function poserMiniature(clip) {
+  if (!actif() || !clip.miniature || clip.miniature.length >= 60000) return false;
+  const { data, error } = await sb.rpc('poser_miniature', { clip: clip.id, image: clip.miniature });
+  if (error) { console.warn('vignette', error.message); return false; }
+  return !!data;
+}
+
 export async function supprimer(clip) {
   if (clip.envoye && !clip.retire) {
     const { data, error } = await sb.from('clips').delete().eq('id', clip.id).select('id');

@@ -54,7 +54,7 @@ function boite(html, init, classe = '') {
   requestAnimationFrame(() => fond.classList.add('ouvert'));
   const fermer = () => {
     fond.querySelectorAll('video, audio').forEach(m => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) {} });
-    fond.classList.remove('ouvert'); setTimeout(() => fond.remove(), 200);
+    fond.classList.remove('ouvert'); fond.classList.add('ferme'); setTimeout(() => fond.remove(), 200);
   };
   fond.addEventListener('click', (e) => { if (e.target === fond || e.target.closest('.fermer-fiche')) fermer(); });
   init?.(fond, fermer);
@@ -91,27 +91,77 @@ function confirmer(texte, bouton = 'Supprimer') {
 }
 
 // Petite image du clip (vers 0,3 s), gardée avec le clip et partagée avec les autres.
+// Sur iPhone, une vidéo hors de la page ne se charge pas : on la met (invisible) dans la page et on la
+// fait jouer sans le son ; l'image est prise dès qu'une vraie image est affichée.
+export function imageVide(toile) {
+  try {
+    const p = document.createElement('canvas'); p.width = p.height = 8;
+    const g = p.getContext('2d'); g.drawImage(toile, 0, 0, 8, 8);
+    const d = g.getImageData(0, 0, 8, 8).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return false;
+    return true; // rien n'a été dessiné (image transparente)
+  } catch (_) { return false; }
+}
 function miniature(blob) {
   return new Promise((ok) => {
     const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.muted = true; v.defaultMuted = true; v.playsInline = true; v.preload = 'auto';
+    v.setAttribute('muted', ''); v.setAttribute('playsinline', '');
+    v.style.cssText = 'position:fixed;left:0;top:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1';
+    document.body.appendChild(v);
     const url = URL.createObjectURL(blob);
-    let fini = false;
-    const fin = (r) => { if (fini) return; fini = true; URL.revokeObjectURL(url); ok(r); };
-    v.onloadeddata = () => { v.currentTime = Math.min(0.3, (isFinite(v.duration) ? v.duration : 1) / 2); };
-    v.onseeked = () => {
+    let fini = false, seek = false;
+    const fin = (r) => {
+      if (fini) return; fini = true;
+      try { v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {}
+      v.remove(); URL.revokeObjectURL(url); ok(r);
+    };
+    const prendre = () => {
+      if (fini || !v.videoWidth || v.readyState < 2) return;
       try {
         const c = document.createElement('canvas');
         const r = v.videoWidth / v.videoHeight || 0.75;
         c.height = 240; c.width = Math.round(240 * r);
         c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        if (imageVide(c)) return; // pas encore d'image décodée : on attend la suivante
         fin(c.toDataURL('image/jpeg', 0.72));
       } catch (_) { fin(null); }
     };
+    const t = () => Math.min(0.3, (isFinite(v.duration) && v.duration > 0 ? v.duration : 1) / 2);
+    v.ontimeupdate = () => { if (v.currentTime >= t() - 0.05) prendre(); };
+    v.onseeked = () => { if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(prendre); else setTimeout(prendre, 60); };
+    v.onloadeddata = () => {
+      // si la lecture muette est refusée, on saute directement à 0,3 s
+      v.play().catch(() => { if (!seek) { seek = true; v.currentTime = t(); } });
+      setTimeout(() => { if (!fini && !seek) { seek = true; v.pause(); v.currentTime = t(); } }, 2500);
+    };
     v.onerror = () => fin(null);
-    setTimeout(() => fin(null), 6000);
-    v.src = url;
+    setTimeout(() => { prendre(); fin(null); }, 12000);
+    v.src = url; v.load();
   });
+}
+
+// Petite image qui manquait (vidéo filmée sur iPhone avant la 1.18, téléchargement…) : on la fabrique
+// ici et on la partage pour que tout le monde la voie. Une vidéo à la fois, en arrière-plan.
+const vignettesEnCours = new Set();
+const poserTuile = (c) => {
+  const im = document.querySelector(`.tuile[data-id="${c.id}"] .image`);
+  if (im) { im.style.backgroundImage = `url(${c.miniature})`; im.innerHTML = ''; }
+};
+async function reparerVignettes(clipsSansImage, apres) {
+  for (const c of clipsSansImage) {
+    if (vignettesEnCours.has(c.id) || !c.blob || c.miniature) continue;
+    vignettesEnCours.add(c.id);
+    try {
+      const m = await miniature(c.blob);
+      if (!m) continue;
+      const frais = (await local.clips.lire(c.id)) || c;
+      if (frais.miniature) continue;
+      frais.miniature = c.miniature = m; await local.clips.ecrire(frais);
+      if (frais.envoye) nuage.poserMiniature(frais).catch(() => {});
+      apres?.(frais);
+    } finally { vignettesEnCours.delete(c.id); }
+  }
 }
 
 const fondImage = (img) => img ? `style="background-image:url(${img})"` : '';
@@ -176,7 +226,7 @@ async function ecranAccueil() {
   const liste = await local.projets.tous();
   const infos = await Promise.all(liste.map(async p => {
     const c = (await local.clips.duProjet(p.id)).filter(x => !x.retire);
-    return { p, n: c.length, duree: c.reduce((s, x) => s + x.dureeMs, 0), images: c.slice(-4).map(x => x.miniature), dernier: c.at(-1)?.debut };
+    return { p, n: c.length, duree: c.filter(x => !x.horsFilm).reduce((s, x) => s + dureeEff(x), 0), images: c.slice(-4).map(x => x.miniature), dernier: c.at(-1)?.debut };
   }));
   const heure = new Date().getHours();
   const salut = heure < 5 || heure >= 18 ? 'Bonsoir' : 'Bonjour';
@@ -247,7 +297,9 @@ async function ecranProjet(id) {
     const numeros = new Map(enOrdre.filter(c => !c.horsFilm).map((c, i) => [c.id, i + 1]));
     const retires = tous.filter(c => c.retire);
     const dansFilm = liste.filter(c => !c.horsFilm);
-    const total = dansFilm.reduce((s, c) => s + c.dureeMs, 0);
+    // durée du film telle qu'il sortira : parties gardées, vitesse, chevauchement des transitions
+    const rm = await reglagesMontage(id);
+    const total = dansFilm.length ? chronologie(ordonner(dansFilm, rm.ordre), rm.trans).total * 1000 : 0;
     const taille = liste.reduce((s, c) => s + (c.taille || 0), 0);
     const attente = p.distant ? liste.filter(c => !c.envoye && !c.echec).length : 0;
     const echecs = p.distant ? liste.filter(c => c.echec).length : 0;
@@ -272,7 +324,7 @@ async function ecranProjet(id) {
         ${avatar(c.auteur, 'mini')}${etat}
         ${c.retire ? '' : `<span class="tuile-retouche" data-retouche="${c.id}" role="button" aria-label="Retoucher cette vidéo">${I.ciseaux}</span>`}
         ${c.horsFilm ? `<span class="hors-film">${I.oeilBarre}</span>` : ''}
-        <span class="bas-tuile"><span>${heureTxt(c.debut)}${c.heureApprox ? '≈' : ''}</span><span>${dureeCourte(c.dureeMs)}</span></span>
+        <span class="bas-tuile"><span>${heureTxt(c.debut)}${c.heureApprox ? '≈' : ''}</span><span>${dureeCourte(dureeEff(c))}</span></span>
       </button>`;
     };
 
@@ -359,18 +411,25 @@ async function ecranProjet(id) {
   };
   rafraichir = dessiner;
   await dessiner();
+  // vignettes manquantes des vidéos déjà sur ce téléphone (iPhone avant la 1.18, vidéos récupérées…)
+  local.clips.duProjet(id).then(t => reparerVignettes(t.filter(c => c.blob && !c.miniature && !c.retire), poserTuile));
   synchro();
   sonde = setInterval(synchro, 20000);
 }
+
+const typeLecture = (c) => ((c.mime || c.blob?.type || 'video/mp4').split(';')[0].trim() || 'video/mp4');
+// vidéo à lire : avec un type simple (« video/mp4 ») que tous les téléphones acceptent
+const blobLecture = (c, b = c.blob) => b.type === typeLecture(c) ? b : new Blob([b], { type: typeLecture(c) });
 
 function ficheClip(p, c, monUid) {
   if (!c) return;
   const moi = !c.userId || c.userId === monUid;
   const suppr = peutSupprimer(p, c, monUid);
   const corrigible = !c.retire && (!p.distant || moi || p.montageLibre);
-  boite(`<div class="apercu-cadre"><video class="apercu" controls autoplay playsinline ${c.miniature ? `poster="${c.miniature}"` : ''}></video></div>
+  boite(`<div class="apercu-cadre"><video class="apercu" controls playsinline ${c.miniature ? `poster="${c.miniature}"` : ''}></video>
+      <div class="video-etat" id="video-etat"><span class="roue"></span><span>${c.blob ? 'Chargement…' : 'Récupération de la vidéo…'}</span></div></div>
     <div class="fiche-entete">${avatar(c.auteur)}<div><b>${esc(c.auteur)}</b>
-      <span>${esc(jourLong(c.debut))} à ${heureSec(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''} · ${dureeTxt(c.dureeMs)}</span></div></div>
+      <span>${esc(jourLong(c.debut))} à ${heureSec(c.debut)}${c.heureApprox ? ' (heure approximative)' : ''} · ${Math.abs(dureeEff(c) - c.dureeMs) > 50 ? `${dixiemes(dureeEff(c))} gardées sur ${dixiemes(c.dureeMs)}` : dureeTxt(c.dureeMs)}</span></div></div>
     ${corrigible ? `<button class="ligne-heure" data-a="heure">${I.horloge}<span><b>${heureSec(c.debut)}</b><small>${esc(origineHeure(c))}</small></span><em>Modifier l'heure</em></button>` : ''}
     ${c.retire ? `<p class="aide">Ce clip a été retiré du projet par quelqu'un d'autre. Ta vidéo d'origine est gardée sur ce téléphone.</p>
       <button class="bouton large" data-a="remettre">${I.remettre} Le remettre dans le projet</button>`
@@ -396,19 +455,42 @@ function ficheClip(p, c, monUid) {
       try { await (p.distant ? nuage.supprimer(c) : local.clips.supprimer(c.id)); fermer(); rafraichir?.(); }
       catch (e) { toast(e.message, 4500); }
     });
+    const etat = $('#video-etat', f);
+    const dire = (txt) => { etat.innerHTML = `${I.alerte}<span>${txt}</span>`; etat.classList.add('erreur'); };
     try {
       const blob = c.blob || await nuage.telecharger(c);
-      if (f.isConnected && f.classList.contains('ouvert')) $('video', f).src = URL.createObjectURL(blob);
-    } catch (e) { toast(e.message); }
+      // fermée entre-temps ? (pas « ouvert » : la classe n'arrive qu'après l'animation, trop tard pour une vidéo déjà là)
+      if (!f.isConnected || f.classList.contains('ferme')) return;
+      const v = $('video', f);
+      let copie = false;
+      const brancher = (b) => {
+        if (v.src) URL.revokeObjectURL(v.src.split('#')[0]);
+        // #t=0.001 : l'iPhone affiche alors la première image au lieu d'un cadre noir
+        v.src = URL.createObjectURL(b) + '#t=0.001';
+      };
+      v.onloadeddata = () => {
+        etat.hidden = true;
+        v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); // sans le son si le téléphone refuse
+        if (!c.miniature) reparerVignettes([c], poserTuile);
+      };
+      v.onerror = async () => {
+        // vidéo gardée dans le téléphone parfois illisible telle quelle (iPhone) : on la recopie une fois
+        if (!copie) { copie = true; try { brancher(new Blob([await blob.arrayBuffer()], { type: typeLecture(c) })); return; } catch (_) {} }
+        const code = v.error?.code;
+        dire(code === 4 ? `Ce téléphone ne sait pas lire cette vidéo (${esc((c.mime || '?').split(';')[0])}).`
+          : `La vidéo n'a pas pu être lue (erreur ${code || '?'}).`);
+      };
+      brancher(blobLecture(c, blob));
+    } catch (e) { dire(esc(e.message || 'Vidéo introuvable')); }
   }, 'fiche');
 }
 
-async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false, importe = false, sourceHeure = null }) {
+async function ajouterClip(p, { blob, mime, debut, dureeMs, heureApprox = false, importe = false, sourceHeure = null, image = null }) {
   const c = {
     id: local.uuid(), projetId: p.id, debut, dureeMs, mime, taille: blob.size, auteur: prenom,
     userId: await nuage.monId(), heureApprox, blob, envoye: false, chemin: null, miniature: null, importe, sourceHeure,
   };
-  c.miniature = await miniature(blob); // avant l'envoi : les autres verront la vignette
+  c.miniature = image || await miniature(blob); // avant l'envoi : les autres verront la vignette
   await local.clips.ecrire(c);
   rafraichir?.();
   if (p.distant) nuage.envoyerEnAttente(() => rafraichir?.());
@@ -530,7 +612,7 @@ async function toutTelecharger(projetId, surProgres, continuer = () => true) {
     if (!continuer()) throw new Error('arrêté');
     surProgres?.(fait / manque.length, `Récupération des vidéos ${fait + 1} / ${manque.length}`);
     await nuage.telecharger(c);
-    if (!c.miniature) miniature(c.blob).then(m => { if (m) { c.miniature = m; local.clips.ecrire(c); } });
+    if (!c.miniature) reparerVignettes([c]);
     fait++;
   }
   return liste;
@@ -643,7 +725,7 @@ async function ecranLecture(id) {
   if (!liste.length) return aller('/p/' + id, true);
   $('#barres').innerHTML = liste.map(() => '<i><b></b></i>').join('');
   const v = $('#lv');
-  const urls = liste.map(c => URL.createObjectURL(c.blob));
+  const urls = liste.map(c => URL.createObjectURL(blobLecture(c)));
   nettoyer = () => { v.onended = v.onerror = v.ontimeupdate = null; v.pause(); v.removeAttribute('src'); v.load(); urls.forEach(u => URL.revokeObjectURL(u)); };
   let i = 0;
   const jouer = (k) => {
@@ -973,6 +1055,15 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   let clips = ordonner((await local.clips.duProjet(id)).filter(c => !c.retire && (!seul || c.id === seul)), r.ordre);
   if (!clips.length) return aller('/p/' + id, true);
   const trans = r.trans;
+  // Vidéo seule : on passe à la vidéo d'avant / d'après en glissant l'aperçu (toutes les vidéos du projet,
+  // dans l'ordre du film, y compris celles mises de côté pour pouvoir les remettre).
+  const voisins = seul ? ordonner((await local.clips.duProjet(id)).filter(c => !c.retire), r.ordre) : [];
+  const rang = voisins.findIndex(c => c.id === seul);
+  const passerA = (k) => {
+    const c = voisins[rang + k]; if (!c) return false;
+    aller(`/p/${id}/video/${c.id}${depuisFilm ? '/film' : ''}`, true); // remplace : « Retour » ramène au projet
+    return true;
+  };
   // Ouverte depuis le film : on voit et on entend la musique du film à ce moment-là.
   let filmListe = null;
   if (seul && depuisFilm) {
@@ -1006,6 +1097,9 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
       <div class="ed-voile" id="ed-voile"></div>
       <div class="ed-qui" id="ed-qui"></div>
       <div class="ed-vide" id="ed-vide" hidden>Aucun clip dans le film</div>
+      ${voisins.length > 1 ? `<span class="ed-position">${rang + 1} / ${voisins.length}</span>
+        <button class="ed-voisin g" id="ed-prec" aria-label="Vidéo d'avant" ${rang > 0 ? '' : 'hidden'}>${I.retour}</button>
+        <button class="ed-voisin d" id="ed-suiv" aria-label="Vidéo d'après" ${rang < voisins.length - 1 ? '' : 'hidden'}>${I.avant}</button>` : ''}
     </div>
     <div class="ed-commandes">
       <span class="ed-temps"><b id="ed-t">0:00,0</b> / <span id="ed-total"></span></span>
@@ -1020,6 +1114,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
       </div></div>
       <div class="ed-tete" aria-hidden="true"></div>
     </div>
+    <button class="ed-languette" id="ed-languette" aria-label="Agrandir ou réduire les réglages"><i></i></button>
     <div class="ed-panneau" id="panneau"></div>
   </div>`;
 
@@ -1044,7 +1139,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   };
 
   const urlDe = async (c) => {
-    if (!E.urls.has(c.id)) E.urls.set(c.id, URL.createObjectURL(c.blob || await nuage.telecharger(c)));
+    if (!E.urls.has(c.id)) E.urls.set(c.id, URL.createObjectURL(blobLecture(c, c.blob || await nuage.telecharger(c))));
     return E.urls.get(c.id);
   };
   const charger = async (el, c) => {
@@ -1133,12 +1228,24 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const pts = [...doigts.values()], k = c.cadre || { z: 1, x: 0, y: 0 };
     geste = { c, k0: { ...k }, pts0: pts.map(p => ({ ...p })), d0: pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0 };
   };
+  // glisser à un doigt sur une image pas zoomée = changer de vidéo (vidéo seule)
+  let balaye = null;
+  const glisseVideos = (dx, suivre = true) => { for (const v of [va, vb]) { v.style.transition = dx && suivre ? 'none' : ''; v.style.translate = dx ? `${dx}px 0` : ''; } };
   apercu.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.ed-voisin')) return;
     doigts.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { apercu.setPointerCapture(e.pointerId); } catch (_) {} debutGeste();
+    const z = clipAffiche()?.cadre?.z || 1;
+    balaye = seul && voisins.length > 1 && doigts.size === 1 && z <= 1.01 ? { x: e.clientX, y: e.clientY, t: performance.now(), ok: true } : null;
+    if (doigts.size > 1 && balaye) { balaye = null; glisseVideos(0); }
   });
   apercu.addEventListener('pointermove', (e) => {
     if (!doigts.has(e.pointerId) || !geste) return;
     doigts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (balaye && doigts.size === 1) {
+      const dx = e.clientX - balaye.x, dy = e.clientY - balaye.y;
+      if (Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx)) { balaye = null; glisseVideos(0); }
+      else { const bout = (dx > 0 && rang <= 0) || (dx < 0 && rang >= voisins.length - 1); glisseVideos(bout ? dx * 0.15 : dx * 0.5); }
+    }
     const pts = [...doigts.values()], { c, k0, pts0 } = geste;
     const el = actif.el, W = apercu.clientWidth, H = apercu.clientHeight, vw = el.videoWidth || W, vh = el.videoHeight || H;
     const f = Math.min(W / vw, H / vh), dw = vw * f, dh = vh * f;
@@ -1153,12 +1260,23 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   });
   const finGeste = async (e) => {
     doigts.delete(e.pointerId);
+    if (balaye && !doigts.size) {
+      const b = balaye; balaye = null;
+      const dx = e.clientX - b.x, dy = e.clientY - b.y, vite = performance.now() - b.t < 350;
+      if (e.type === 'pointerup' && Math.abs(dx) > Math.abs(dy) * 1.5 && (Math.abs(dx) > apercu.clientWidth * 0.22 || (vite && Math.abs(dx) > 40))) {
+        if (passerA(dx < 0 ? 1 : -1)) return;
+      }
+      glisseVideos(0);
+    }
     const g = geste; geste = null;
     if (doigts.size) debutGeste(); // un doigt reste posé : on continue avec lui
     if (g?.bouge && !doigts.size) { if ((g.c.cadre?.z || 1) <= 1.01) g.c.cadre = null; await local.clips.ecrire(g.c); majCadre(); }
   };
   apercu.addEventListener('pointerup', finGeste);
   apercu.addEventListener('pointercancel', finGeste);
+  apercu.classList.toggle('de-cote', !!(seul && clips[0].horsFilm));
+  $('#ed-prec') && ($('#ed-prec').onclick = () => passerA(-1));
+  $('#ed-suiv') && ($('#ed-suiv').onclick = () => passerA(1));
   // à l'ordinateur : la molette zoome
   apercu.addEventListener('wheel', async (e) => {
     const c = clipAffiche(); if (!c) return;
@@ -1432,6 +1550,7 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     if (!k) return;
     g.style.width = `${a}px`; d.style.left = `${b}px`; k.style.left = `${a}px`; k.style.width = `${b - a}px`;
     $('#ed-resume').textContent = `${dixiemes(dureeEff(c))} gardées sur ${dixiemes(D / vit(c))}${vit(c) !== 1 ? ` · ${texteVitesse(vit(c))}` : ''}`;
+    $('#ed-total').textContent = tempsTxt(dureeEff(c) / 1000); // suit la poignée pendant qu'on la glisse
   };
 
   // Glisser une poignée : début (g) ou fin (d) du clip, au 1/20 s ; l'aperçu montre l'image sous la poignée.
@@ -1470,7 +1589,30 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
   };
   $('#zp').onclick = () => { E.pps = Math.min(200, E.pps * 1.5); dessinerFrise(); };
   $('#zm').onclick = () => { E.pps = Math.max(8, E.pps / 1.5); dessinerFrise(); };
-  addEventListener('resize', () => { if (/\/(montage|video\/[\w-]+)$/.test(location.hash)) dessinerFrise(); });
+  const surResize = () => { if (E.vivant) { dessinerFrise(); majCadre(); } };
+  addEventListener('resize', surResize);
+  { const avant = nettoyer; nettoyer = () => { E.vivant = false; removeEventListener('resize', surResize); avant?.(); }; }
+  E.vivant = true;
+
+  // Panneau du bas : quand on le fait défiler, il monte et l'aperçu rétrécit (on le redescend en tirant
+  // vers le bas tout en haut, ou en touchant la languette).
+  const ed = $('.ed'), panneau = $('#panneau');
+  const agrandir = (oui) => {
+    if (ed.classList.contains('panneau-grand') === oui) return;
+    ed.classList.toggle('panneau-grand', oui);
+    setTimeout(() => { if (E.vivant) { dessinerFrise(); majCadre(); } }, 260); // après l'animation
+  };
+  panneau.addEventListener('scroll', () => { if (panneau.scrollTop > 30) agrandir(true); }, { passive: true });
+  let tirage = null;
+  panneau.addEventListener('touchstart', (e) => { tirage = panneau.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+  panneau.addEventListener('touchmove', (e) => {
+    if (tirage == null) return;
+    const dy = e.touches[0].clientY - tirage;
+    if (dy > 50 && panneau.scrollTop <= 0) { agrandir(false); tirage = null; }
+    else if (dy < -30) { agrandir(true); tirage = null; } // panneau court qui ne défile pas : on peut quand même le monter
+  }, { passive: true });
+  panneau.addEventListener('wheel', (e) => { if (e.deltaY < 0 && panneau.scrollTop <= 0) agrandir(false); else if (e.deltaY > 0) agrandir(true); }, { passive: true });
+  $('#ed-languette').onclick = () => agrandir(!ed.classList.contains('panneau-grand'));
 
   // --- panneau du bas ---
   function choisir(sel) { E.sel = sel; dessinerFrise(); dessinerPanneau(); }
@@ -1506,6 +1648,8 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     const D = c.dureeMs;
     $('#panneau').innerHTML = `<div class="ed-entete">${avatar(c.auteur, 'mini')}<b>Clip ${m ? m.i + 1 : ''} · ${esc(c.auteur)}</b><span>${heureTxt(c.debut)} · <em id="pc-duree">${dixiemes(dureeEff(c))}</em></span>
         <button class="icone petit" id="pc-fermer" aria-label="Fermer">${I.fermer}</button></div>
+      ${seul ? `<button class="bouton large ${c.horsFilm ? '' : 'secondaire'} pc-cote-seul" id="pc-cote-seul">${c.horsFilm ? `${I.oeil} Remettre dans le film` : `${I.oeilBarre} Mettre de côté`}</button>
+      <p class="aide petit">${c.horsFilm ? 'Cette vidéo est mise de côté : elle reste dans le projet, mais pas dans le film.' : 'Mise de côté, la vidéo reste dans le projet mais n\'est pas dans le film.'}</p>` : ''}
       ${seul ? `<div class="etiquette">${I.ciseaux} Début et fin</div>
       <p class="aide petit">Glisse les poignées de la bande au-dessus : la partie grisée n'est pas dans la vidéo, mais elle est gardée, tu peux revenir en arrière quand tu veux.</p>
       <div class="coupe-legende"><span id="pc-d"></span><button class="puce" id="pc-sanscoupe">Toute la vidéo</button><span id="pc-f"></span></div>` : ''}
@@ -1639,6 +1783,12 @@ async function ecranMontage(id, seul = null, depuisFilm = false) {
     $('#pc-avant').onclick = () => bouger(-1);
     $('#pc-apres').onclick = () => bouger(1);
     $('#pc-trans') && ($('#pc-trans').onclick = () => choisirRaccord(m.i));
+    $('#pc-cote-seul') && ($('#pc-cote-seul').onclick = async () => {
+      c.horsFilm = !c.horsFilm; await local.clips.ecrire(c); // partagé avec le projet (montage 1.17)
+      apercu.classList.toggle('de-cote', !!c.horsFilm);
+      toast(c.horsFilm ? `Vidéo mise de côté : elle ne sera pas dans le film${p.distant ? ' (pour tout le monde)' : ''}` : 'Vidéo remise dans le film');
+      dessinerPanneau();
+    });
     $('#pc-cote').onclick = async () => {
       c.horsFilm = true; await local.clips.ecrire(c);
       toast('Clip mis de côté : il ne sera pas dans le film'); fermerSel();
